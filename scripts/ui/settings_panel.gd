@@ -18,9 +18,23 @@ const KEYBIND_PLACEHOLDER := [
 
 
 func _ready() -> void:
+	# ★ 2026-10-30 修：作为独立场景有 .tscn 管尺寸，但被 new() 实例化后尺寸为 0 → 面板错位
+	#   必须自己铺满父节点（主人实机目检发现设置面板跑到左上角）
+	#   ⚠ 仅 set_anchors_preset 不够：_ready 时父节点尺寸可能还没定 → 用 set_deferred 到位。
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_deferred("size", get_viewport_rect().size)
 	theme = UiTheme.shared()
 	visible = false
 	_build()
+
+
+func _notification(what: int) -> void:
+	# 父级尺寸变化时重新铺满（防窗口缩放后错位）
+	if what == NOTIFICATION_RESIZED:
+		if get_parent() is Control:
+			var psz: Vector2 = (get_parent() as Control).size
+			if psz.x > 0 and psz.y > 0 and size != psz:
+				set_deferred("size", psz)
 
 
 func _build() -> void:

@@ -44,6 +44,8 @@ func _ready() -> void:
 	# 全屏覆盖
 	theme = UiTheme.shared()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# ★ 2026-10-31：new() 实例化时 _ready 阶段 size 可能为 0 → set_deferred 铺满
+	set_deferred("size", get_viewport_rect().size)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 	# 背景（不拦截鼠标）
@@ -54,15 +56,18 @@ func _ready() -> void:
 	add_child(bg)
 	
 	# 主容器
+	# ★ 2026-10-31 修（主人实机发现「内容全堆左上/标题被裁」）：
+	#   ① set_anchors_preset 必须在 add_child **之后**才生效（老坑）
+	#   ② 顶部留白 30 → 80：标题 36px 字号在 30px 留白下会被裁掉上半截
 	var main_vbox := VBoxContainer.new()
-	main_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
 	main_vbox.add_theme_constant_override("separation", 10)
 	main_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(main_vbox)
+	main_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
 	
 	# 顶部留白
 	var top_spacer := Control.new()
-	top_spacer.custom_minimum_size = Vector2(0, 30)
+	top_spacer.custom_minimum_size = Vector2(0, 80)
 	main_vbox.add_child(top_spacer)
 	
 	# 结果标题
@@ -95,6 +100,20 @@ func setup(score_a: int, score_b: int, duration_s: float, result: String, reward
 	_rewards = rewards
 	_player_stats = stats_data
 	_pre_match_equipment = pre_match_equipment
+
+	# ★ 2026-10-31 修（主人实机发现「阵容区空白」）：
+	#   _ready 里 call_deferred("_show_tab", 0) 只跑一次，而 battle_manager 的调用顺序是
+	#   new() → set_script → setup() → add_child()，_ready 在 add_child 时才触发，
+	#   Tab 内容渲染时 _player_stats 仍是 {} → 阵容永远空白。
+	#   正解：setup() 收到数据后**重新渲染当前 Tab**。
+	call_deferred("_refresh_current_tab")
+
+
+## 重新渲染当前 Tab（数据到位后调用）
+func _refresh_current_tab() -> void:
+	if _tab_container == null or not is_instance_valid(_tab_container):
+		return
+	_show_tab(_current_tab)
 
 
 # ===== UI构建 =====
@@ -389,6 +408,7 @@ func _show_confirm_panel() -> void:
 func _add_section_title(parent: VBoxContainer, title: String) -> void:
 	var lbl := Label.new()
 	lbl.text = title
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.add_theme_font_size_override("font_size", 16)
 	lbl.add_theme_color_override("font_color", ACCENT_COLOR)
 	parent.add_child(lbl)
@@ -409,6 +429,7 @@ func _add_team_stats(parent: VBoxContainer, team: String) -> void:
 		]
 		var lbl := Label.new()
 		lbl.text = line
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.add_theme_font_size_override("font_size", 14)
 		lbl.add_theme_color_override("font_color", TEXT_COLOR)
 		parent.add_child(lbl)

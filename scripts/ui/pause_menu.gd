@@ -12,6 +12,11 @@ signal quit_requested
 
 
 func _ready() -> void:
+
+	# ★ 2026-10-30 修：作为独立场景有 .tscn 管尺寸，但被 new() 实例化后尺寸为 0 → 面板错位
+	#   必须自己铺满父节点（主人实机目检发现设置面板跑到左上角）
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_deferred("size", get_viewport_rect().size)
 	theme = UiTheme.shared()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false

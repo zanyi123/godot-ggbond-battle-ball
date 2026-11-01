@@ -9,6 +9,8 @@ var _currency_labels: Dictionary = {}
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# ★ 2026-10-31：new() 实例化时 _ready 阶段 size 可能为 0 → set_deferred 铺满
+	set_deferred("size", get_viewport_rect().size)
 	mouse_filter = MOUSE_FILTER_STOP
 	
 	_build_base_ui()

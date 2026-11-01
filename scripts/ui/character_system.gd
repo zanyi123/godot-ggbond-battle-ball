@@ -83,6 +83,8 @@ var ultimate_label: Label
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# ★ 2026-10-31：new() 实例化时 _ready 阶段 size 可能为 0 → set_deferred 铺满
+	set_deferred("size", get_viewport_rect().size)
 	# 整个节点拦截鼠标事件，防止穿透到主菜单
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_load_data()

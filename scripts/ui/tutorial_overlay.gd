@@ -19,6 +19,11 @@ var _next_btn: Button
 
 
 func _ready() -> void:
+
+	# ★ 2026-10-30 修：作为独立场景有 .tscn 管尺寸，但被 new() 实例化后尺寸为 0 → 面板错位
+	#   必须自己铺满父节点（主人实机目检发现设置面板跑到左上角）
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_deferred("size", get_viewport_rect().size)
 	theme = UiTheme.shared()
 	visible = false
 	_build()
@@ -53,6 +58,10 @@ func _build() -> void:
 	_card.offset_top = -150
 	_card.offset_bottom = 150
 	add_child(_card)
+	# ★ 2026-10-30 修（主人实机截图发现教学卡挤在左上角）：
+	#   _ready 时本 Control 尺寸还是 0，anchor=0.5 的计算基数就是 0 → 卡片落到 (0,0)。
+	#   必须在尺寸就绪后重新套锚点。用 call_deferred 等一帧布局完成再设。
+	_fix_card_anchors.call_deferred()
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 12)
@@ -76,8 +85,31 @@ func _build() -> void:
 	v.add_child(_next_btn)
 
 
+## 尺寸就绪后重建卡片锚点（_ready 时本节点 size=0，anchor=0.5 会算到 (0,0)）
+func _fix_card_anchors() -> void:
+	if _card == null or not is_instance_valid(_card):
+		return
+	var psz: Vector2 = size
+	if psz.x < 1.0 or psz.y < 1.0:
+		psz = get_viewport_rect().size
+	if psz.x < 1.0:
+		return
+	# 卡片固定尺寸 600×300，居中
+	var card_w := 600.0
+	var card_h := 300.0
+	_card.anchor_left = 0.0
+	_card.anchor_top = 0.0
+	_card.anchor_right = 0.0
+	_card.anchor_bottom = 0.0
+	_card.offset_left = (psz.x - card_w) * 0.5
+	_card.offset_top = (psz.y - card_h) * 0.5
+	_card.offset_right = _card.offset_left + card_w
+	_card.offset_bottom = _card.offset_top + card_h
+
+
 ## 开课（实现窗口在合适时机调用；无步骤数据时直接发完成信号防卡流程）
 func start() -> void:
+	_fix_card_anchors()
 	if _steps.is_empty():
 		tutorial_finished.emit()
 		return
