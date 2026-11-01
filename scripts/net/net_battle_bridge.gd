@@ -48,12 +48,34 @@ func gather() -> Dictionary:
 static func apply_guest(gm: Node, snap: Dictionary) -> void:
 	var names: Array = gm.MatchPhase.keys()
 	var idx: int = names.find(str(snap.get("phase", "")))
-	if idx >= 0:
-		gm.match_phase = idx
-	gm.match_time = float(snap.get("match_time", 0.0))
+	# ★ 2026-11-01 修（主人实测：AB 双号进房都准备后 "双方不同步"）：
+	#   原实现直接 `gm.match_phase = idx`，**绕过了 GameManager._set_phase()**，
+	#   而全项目只有 _set_phase() 会 phase_changed.emit（game_manager.gd:112-115）→
+	#   探针实测 phase 写进去了(0→2→4)但 phase_changed 计数 = 0
+	#   → guest 端所有"只在 _on_phase_changed 里做的事"（中场/结算/输入锁/UI 切换）一件都不执行，
+	#     而 host 端照常执行 = 两端流程与画面各走各的。
+	#   修法：只在阶段**变化**时调 GameManager 自己的切换入口，让信号由它统一发；
+	#         不动协议、不新增信号、不碰 host 路径（单次切换=单次 emit，无重复触发）。
+	if idx >= 0 and idx != int(gm.match_phase):
+		gm.call("_set_phase", idx)
+	# ★ 2026-11-01 修（真双开实测：guest 计分板不走秒，卡在 05:00）：
+	#   guest 的 GameManager._process 被 S5-3 门禁禁了（game_manager.gd:70-72），
+	#   而 battle_hud 的计时/比分只监听 match_time_updated / score_updated 两个信号——
+	#   这两个信号只有 _process 里才会 emit → guest 端 HUD 数值永远停在初始值。
+	#   修法：由快照写入时补发信号（只在值变化时发，避免每帧无意义广播）。
+	var new_time := float(snap.get("match_time", 0.0))
+	if not is_equal_approx(new_time, float(gm.match_time)):
+		gm.match_time = new_time
+		gm.match_time_updated.emit(new_time)
 	var score: Dictionary = snap.get("score", {})
-	gm.score_team_a = int(score.get("A", 0))
-	gm.score_team_b = int(score.get("B", 0))
+	var sa := int(score.get("A", 0))
+	var sb := int(score.get("B", 0))
+	if sa != int(gm.score_team_a):
+		gm.score_team_a = sa
+		gm.score_updated.emit("a", sa)
+	if sb != int(gm.score_team_b):
+		gm.score_team_b = sb
+		gm.score_updated.emit("b", sb)
 
 ## ── S5-2 host 远端指令驱动 ──
 var _latest_cmd: Dictionary = {}   # peer_id -> {move, skill_slot}
@@ -73,12 +95,20 @@ func _on_cmd(cmd: Dictionary) -> void:
 	last_cmd_peer = int(cmd.get("peer_id", 0))
 	last_cmd_move = str(cmd.get("move", "MISSING"))
 	last_cmd_raw = str(cmd)
-	_latest_cmd[int(cmd.get("peer_id", 0))] = {"move": cmd.get("move", Vector2.ZERO), "skill_slot": int(cmd.get("skill_slot", -1)), "ts": Time.get_ticks_msec()}
+	_latest_cmd[int(cmd.get("peer_id", 0))] = {
+		"move": cmd.get("move", Vector2.ZERO),
+		"skill_slot": int(cmd.get("skill_slot", -1)),
+		"target_id": int(cmd.get("target_id", -1)),
+		"aim_dir": cmd.get("aim_dir", null),
+		"throw_power": float(cmd.get("throw_power", 0.0)),
+		"ts": Time.get_ticks_msec(),
+	}
 
 ## host 每帧：按 config roster 的 peer→球员映射应用远端移动指令（AI 接口同构=直接设 velocity）
 var apply_writes: int = 0
 var guest_player_x0: float = -1.0
 var guest_player_dx: float = 0.0
+var remote_throws: int = 0      # guest 上报的投球次数（host 侧执行计数）
 
 func apply_remote(delta: float) -> void:
 	if bm == null or session == null:
@@ -111,6 +141,15 @@ func apply_remote(delta: float) -> void:
 				if guest_player_x0 < 0.0:
 					guest_player_x0 = pl.global_position.x
 				guest_player_dx = pl.global_position.x - guest_player_x0
+			# ★ 2026-11-01 扩（主人实机：guest 投球/瞄准/切人全部失效）：
+			#   把 guest 上报的投球意图在 host 权威端执行（球物理只在 host 跑，guest 只报意图）。
+			if cmd.has("aim_dir") and cmd.get("aim_dir") != null and bm != null:
+				var aim: Vector2 = cmd.get("aim_dir")
+				var pw: float = float(cmd.get("throw_power", 0.5))
+				if aim.length() > 0.01:
+					bm.call("apply_remote_throw", pl, aim.normalized(), pw)
+					remote_throws += 1
+				cmd.erase("aim_dir")   # 只触发一次（边沿语义）
 
 ## ── S5-2 guest 快照驱动渲染（副本模式：本地节点被快照按序钉位）──
 var latest_snap: Dictionary = {}
@@ -155,6 +194,7 @@ func apply_snapshot_to_scene(delta: float) -> void:
 		if pl != null and is_instance_valid(pl):
 			pl.global_position = Vector2(float(pos[0]), float(pos[1]))
 			pl.velocity = Vector2.ZERO
+	apply_guest(GameManager, latest_snap)   # 工单01 主人实测反馈：guest 比分/阶段/计时跟随 host 快照
 	var all2: Array = bm.team_a_players + bm.team_b_players
 	if all2.size() > 1 and players.size() > 1:
 		var b0: Node2D = all2[players.size() - 1]

@@ -22,6 +22,7 @@ var _host_peer_id: int = -1            # guest 视角：host peer 键
 
 # 信标（S1：host 每 1s 广播；发现端聚合）——独立于 ENet 连接
 var _beacon_sock: PacketPeerUDP = null
+var _beacon_socks: Array = []          # ★ 2026-11-01 多端口槽：同机双开时 7778 被占，仍要让对方收到
 var _beacon_text: String = ""
 var _beacon_timer: float = 0.0
 
@@ -94,10 +95,39 @@ func start_beacon(text: String, beacon_port: int, broadcast_ip: String = "255.25
 	_beacon_sock.set_dest_address(broadcast_ip, beacon_port)
 	return true
 
+## ★ 2026-11-01 新增：**多端口信标**（同机双开专用）
+## 背景：同一台电脑上两个实例只能有一个绑住 UDP 7778（发现端口），第二个绑不上 → 房间列表永远空。
+## 做法：host 同时向候选端口列表（7778/7779/7780）广播同一份信标；
+##       发现端按顺序绑第一个能绑上的端口，于是同机双开也能互相看见房间。
+func start_beacon_multi(text: String, ports: Array, broadcast_ip: String = "255.255.255.255") -> bool:
+	_beacon_text = text
+	# 单端口路径也保持可用（老的 start_beacon 调用方/测试不受影响）
+	_beacon_sock = null
+	for s in _beacon_socks:
+		var old: PacketPeerUDP = s
+		if old != null:
+			old.close()
+	_beacon_socks.clear()
+	var any_ok := false
+	for p in ports:
+		var sock := PacketPeerUDP.new()
+		sock.set_broadcast_enabled(true)
+		sock.set_dest_address(broadcast_ip, int(p))
+		_beacon_socks.append(sock)
+		any_ok = true
+	if any_ok and _beacon_socks.size() > 0:
+		_beacon_sock = _beacon_socks[0]   # 兼容只读 _beacon_sock 的老代码
+	return any_ok
+
 func stop_beacon() -> void:
 	if _beacon_sock != null:
 		_beacon_sock.close()
 		_beacon_sock = null
+	for s in _beacon_socks:
+		var old: PacketPeerUDP = s
+		if old != null and old != _beacon_sock:
+			old.close()
+	_beacon_socks.clear()
 
 ## 房间人数变化时刷新信标内容（不发重启）
 func update_beacon_text(text: String) -> void:
@@ -106,11 +136,18 @@ func update_beacon_text(text: String) -> void:
 # ── 帧驱动（真实时钟 delta 秒；测试可小步调用）────────
 func poll(delta: float = 0.0) -> void:
 	# 信标节拍（独立于 ENet 连接，纯信标模式也要发）
-	if _beacon_sock != null and not _beacon_text.is_empty():
+	if not _beacon_text.is_empty() and (_beacon_sock != null or _beacon_socks.size() > 0):
 		_beacon_timer += delta
 		if _beacon_timer >= NetSchema.BEACON_INTERVAL_S:
 			_beacon_timer = 0.0
-			_beacon_sock.put_packet(_beacon_text.to_utf8_buffer())
+			var payload: PackedByteArray = _beacon_text.to_utf8_buffer()
+			if _beacon_socks.size() > 0:
+				for s in _beacon_socks:
+					var sock: PacketPeerUDP = s
+					if sock != null:
+						sock.put_packet(payload)
+			elif _beacon_sock != null:
+				_beacon_sock.put_packet(payload)
 	if _conn == null:
 		return
 	var ev: Array = _conn.service(0)
@@ -156,7 +193,25 @@ func send_to(peer_id: int, msg_type: int, payload: Dictionary, channel: int = Ne
 	var flags: int = FLAG_RELIABLE if reliable else 0
 	var err: int = peer.send(channel, NetSchema.encode_msg(msg_type, payload), flags)
 	if err != OK:
-		push_warning("[NetTransport] send ch%d err=%d peer=%d" % [channel, err, peer_id])
+		# ★ 2026-10-31（第一版误判已修）：err=1 是 ERR_BUG，**发送队列满也会返回 1**，
+		#   不代表对端已死——第一版连续 3 次就强制断，把还活着的 host 误杀了（终局广播瞬间尤其容易）。
+		#   修正：只有**对端状态真的不是 CONNECTED**（或已进入断开流程）才计为掉线，且阈值放宽。
+		var st: int = peer.get_state()
+		if st != ENetPacketPeer.STATE_CONNECTED:
+			# 对端确实不在线：直接摘除并报掉线
+			push_warning("[NetTransport] peer=%d 状态非连接态(%d)，判定掉线" % [peer_id, st])
+			if _peers.has(peer_id):
+				_peers.erase(peer_id)
+				_send_fail.erase(peer_id)
+				peer_disconnected.emit(peer_id)
+		else:
+			# 仍在连接态：多半是队列满/瞬时拥塞，仅计数告警，**不断线**（交给心跳超时 D9 兜底）
+			_send_fail[peer_id] = int(_send_fail.get(peer_id, 0)) + 1
+			push_warning("[NetTransport] send ch%d err=%d peer=%d（连接态，仅告警）" % [channel, err, peer_id])
+	else:
+		_send_fail.erase(peer_id)
+
+var _send_fail: Dictionary = {}
 
 ## 广播（host 用；逐 peer 单发，人数 ≤6 无所谓）
 func broadcast(msg_type: int, payload: Dictionary, channel: int = NetSchema.CH_RELIABLE, reliable: bool = true) -> void:
@@ -202,6 +257,17 @@ class DiscoveryListener:
 	func start(listen_port: int) -> bool:
 		_sock = PacketPeerUDP.new()
 		return _sock.bind(listen_port, "0.0.0.0") == OK
+
+	## ★ 2026-11-01 新增：按候选端口顺序绑，返回实际绑上的端口（-1=全被占）
+	## 同机双开的第二实例用这条占下一个槽（7779/7780），配合 host 的 start_beacon_multi。
+	func start_first_free(ports: Array) -> int:
+		for p in ports:
+			_sock = PacketPeerUDP.new()
+			if _sock.bind(int(p), "0.0.0.0") == OK:
+				return int(p)
+			_sock.close()
+			_sock = null
+		return -1
 
 	func stop() -> void:
 		if _sock != null:

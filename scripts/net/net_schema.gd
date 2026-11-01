@@ -7,7 +7,11 @@ extends RefCounted
 
 # ── 端口与频道（S1 定死）──────────────────────────────
 const PORT_GAME := 7777          # ENet 对局连接
-const PORT_DISCOVERY := 7778     # UDP 房间信标广播
+const PORT_DISCOVERY := 7778     # UDP 房间信标广播（基线端口）
+## ★ 2026-11-01：发现端口候选槽。同一台电脑双开时，只有第一个实例能绑 7778，
+## 第二个进程绑不上 → "局域网房间"列表永远空（主人实测：客机看不到房主房间）。
+## 做法：host 向全部候选端口发信标；发现端按顺序绑第一个能绑上的（7779/7780）。
+const PORT_DISCOVERY_CANDIDATES := [7778, 7779, 7780]
 const CH_RELIABLE := 0           # 可靠通道：握手/房间状态/聊天/门禁
 const CH_STATE := 1              # 不可靠通道：快照下行 / 指令上行
 const CH_VOICE := 2              # 不可靠独立通道：语音（D21，与快照互不挤占）

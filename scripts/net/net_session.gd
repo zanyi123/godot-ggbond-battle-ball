@@ -76,7 +76,9 @@ func create_room(room_mode: String, port: int = NetSchema.PORT_GAME, player_name
 	_set_phase(NetSchema.PHASE_LOBBY)
 	_refresh_room()
 	# S1：host 建房即广播房间信标（局域网发现）；_refresh_room 持续刷新人数
-	transport.start_beacon(NetSchema.make_beacon_json(local_name, mode, _slots.size(), NetSchema.MODE_CAP.get(mode, 2)), NetSchema.PORT_DISCOVERY)
+	# ★ 2026-11-01：改为**多端口槽**广播（7778/7779/7780）——同机双开时第二个实例绑不上 7778，
+	#   只能靠 7779/7780 收到信标，否则"局域网房间"列表永远空（主人实测）。
+	transport.start_beacon_multi(NetSchema.make_beacon_json(local_name, mode, _slots.size(), NetSchema.MODE_CAP.get(mode, 2)), NetSchema.PORT_DISCOVERY_CANDIDATES)
 	return true
 
 func join_room(host_ip: String, port: int = NetSchema.PORT_GAME, player_name: String = "") -> bool:
@@ -301,6 +303,19 @@ func confirm_panel() -> void:
 	else:
 		transport.send_to_host(NetSchema.MSG_CONFIRM, {})
 
+## 队长显式开赛（大厅"开始比赛"按钮；D2 精神：队长确认即过门，不必等满 20s）
+## 仅 host（房主）可点；未满员/有人未准备则播报不执行
+func lobby_start() -> void:
+	if not is_host or phase != NetSchema.PHASE_LOBBY:
+		return
+	if not _is_full():
+		notice.emit(NetSchema.make_notice("cancel", "", "人还没满（%d/%d），等玩家加入" % [_slots.size(), NetSchema.MODE_CAP.get(mode, 2)]))
+		return
+	if not _all_ready():
+		notice.emit(NetSchema.make_notice("cancel", "", "还有玩家未准备，无法开始"))
+		return
+	_enter_picking()
+
 ## 发聊天（S13.2）：按 D18 矩阵本地判频道；1v1 对局禁用
 func send_chat(text: String) -> void:
 	var trimmed := text.strip_edges()
@@ -485,8 +500,16 @@ func _refresh_room() -> void:
 
 func _apply_room(room: Dictionary) -> void:
 	mode = str(room.get("mode", mode))
+	# ★ 2026-10-31 修（guest 端选角 UI 不出现）：
+	#   guest 走 MSG_ROOM_STATE → _apply_room() 直接赋 phase，**绕过了 _set_phase()**，
+	#   因此 state_changed 从不触发 → 大厅 UI 的 _on_state_changed 在 PICKING 时收不到，
+	#   选角 UI 永远不出现（host 端正常，因为 host 走 _enter_picking → _set_phase → emit）。
+	#   修法：检测到 phase 变化时**补发 state_changed**（只补信号，不动协议与状态机）。
+	var old_phase := phase
 	phase = str(room.get("phase", phase))
 	_slots = room.get("slots", [])
+	if phase != old_phase:
+		state_changed.emit(phase)
 
 func local_peer_id() -> int:
 	return transport.local_id() if transport != null else 1
