@@ -7,7 +7,7 @@ extends Node
 signal account_changed
 
 const SAVE_PATH := "user://account_local.json"
-const PB_BASE_URL := ""   # PocketBase 接入步骤（工单03 §五）：填 "http://IP:8090" 即启用在线身份；空=离线游客
+const PB_BASE_URL := "http://127.0.0.1:8090"   # PocketBase 接入（主人 2026-10-31 令：本地服务已跑）；置空即回离线游客模式
 
 var state: String = "guest"          # guest | logged
 var device_id: String = ""
@@ -22,6 +22,7 @@ func _ready() -> void:
 	if nickname == "":
 		_ensure_guest()
 	_http = HTTPRequest.new()
+	_http.timeout = 10.0   # 无响应 10s 判失败（防「注册中…」永卡）
 	add_child(_http)
 
 # ── 本地持久化（A3）──
@@ -120,6 +121,7 @@ func _pb_request(method: String, path: String, body: Dictionary, on_done: Callab
 	_http.request(PB_BASE_URL + path, headers, HTTPClient.METHOD_POST if method == "POST" else HTTPClient.METHOD_GET, JSON.stringify(body))
 
 func _on_http_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	last_http = {"code": code, "body": body.get_string_from_utf8().substr(0, 400)}
 	var ok := result == HTTPRequest.RESULT_SUCCESS and code >= 200 and code < 300
 	var data: Dictionary = {}
 	var v: Variant = JSON.parse_string(body.get_string_from_utf8())
@@ -130,5 +132,18 @@ func _on_http_done(result: int, code: int, _headers: PackedStringArray, body: Pa
 		_pending = {}
 		cb.call(ok, data)
 
+var last_http: Dictionary = {}   # 诊断：最近一次响应 {code, body}（真机联调/套件用）
+
 func _err_msg(data: Dictionary, fallback: String) -> String:
-	return str(data.get("message", fallback))
+	var msg := str(data.get("message", fallback))
+	# PB 字段级校验明细（如 nickname 缺字段/密码过短）原样透出，防"层壳"式无声失败
+	var detail: Variant = data.get("data", {})
+	if detail is Dictionary and not (detail as Dictionary).is_empty():
+		var parts: Array = []
+		for k in (detail as Dictionary).keys():
+			var v: Variant = (detail as Dictionary)[k]
+			if v is Dictionary and (v as Dictionary).has("message"):
+				parts.append("%s:%s" % [k, str((v as Dictionary)["message"])])
+		if not parts.is_empty():
+			msg += "（" + "；".join(parts) + "）"
+	return msg

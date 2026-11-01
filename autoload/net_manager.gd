@@ -40,9 +40,19 @@ func _end_session() -> void:
 	active = false
 	session_changed.emit()
 
+var _last_phase: String = ""
+
 func _process(delta: float) -> void:
 	if session != null:
 		session.update(delta)
+		# 工单01 主人实测反馈：比赛结束 30s 回 LOBBY 后双方仍停在战场——检测跃迁切回主菜单
+		if session.phase != _last_phase:
+			if _last_phase == NetSchema.PHASE_RESULTS and session.phase == NetSchema.PHASE_LOBBY:
+				var cs := get_tree().current_scene
+				if cs != null and cs.scene_file_path == "res://scenes/battle/battle_arena.tscn":
+					print("[Net] 比赛结束回大厅：切回主菜单")
+					get_tree().change_scene_to_file.call_deferred("res://scenes/main/main_menu.tscn")
+			_last_phase = session.phase
 
 # ── 便捷转发（UI 层用，勿在多处直捅 session 内部） ──
 func local_peer_id() -> int:

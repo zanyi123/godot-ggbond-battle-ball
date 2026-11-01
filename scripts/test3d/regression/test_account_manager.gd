@@ -44,10 +44,15 @@ func _run() -> void:
 	_assert(str(saved.get("nickname")) == "测试甲" and str(saved.get("device_id")) == str(am.device_id), "A2: 改昵称即存（device_id 同步在档）")
 
 	# A3 离线登录回落：PB_BASE_URL 为空→登录请求直接失败+保持游客
-	_got_ok = true
-	am.login("a@b.c", "pw123456", func(ok: bool, msg: String): _got_ok = ok; _got_msg = str(msg))
-	await process_frame
-	_assert(_got_ok == false and am.is_guest(), "A3: 离线（未配服务器）登录回落游客+失败文案（%s）" % _got_msg)
+	# A3 语义（10-31 起）：PB 已接入→登录走真实 HTTP；断言=回调必达+失败保持游客（连接错/校验错均算回落）
+	_got_ok = false
+	_got_msg = ""
+	am.login("a@b.c", "pw123456", func(ok: bool, msg: Variant): _got_ok = ok; _got_msg = str(msg))
+	var t3 := 0.0
+	while _got_msg == "" and t3 < 10.0:
+		await create_timer(0.2).timeout
+		t3 += 0.2
+	_assert(_got_msg != "" and am.is_guest(), "A3: 登录失败回落游客+回调必达（msg=%s）" % _got_msg)
 
 	# A4 注册载荷形状（对齐 PocketBase users 集合：email/password/passwordConfirm/nickname）
 	var payload: Dictionary = {"email": "a@b.c", "password": "pw", "passwordConfirm": "pw", "nickname": "甲"}
