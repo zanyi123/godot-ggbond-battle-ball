@@ -108,6 +108,13 @@ func _ready() -> void:
 	# 提前加载食物存档（必须在_setup_teams之前，否则球员初始化时读不到食物加成）
 	if NutritionManager != null:
 		NutritionManager.load_from_save()
+	# ★ 2026-10-31 修（主人实机：1v1 却生成 3v3）：**联机配置必须在 _setup_teams 之前认领**。
+	#   原代码把这段放在 :174（_setup_teams 之后），_setup_teams 跑的时候 _match_config 还是空
+	#   → 走单机硬编码 3v3 路径 → 场面永远是 3v3，与联机模式无关。
+	#   这是"1v1 变 3v3"的真正根因（先前补的 is_1v1 判断根本没机会执行）。
+	if NetManager.active and _match_config.is_empty() and NetManager.session != null and not NetManager.session._match_config.is_empty():
+		configure_match(NetManager.session._match_config)
+		print("[Net] 已认领联机配置（mode=%s）" % str(_match_config.get("mode")))
 	_setup_teams()
 	_setup_ui()
 	_setup_ai_manager()
@@ -124,6 +131,11 @@ func _ready() -> void:
 	GameManager.phase_changed.connect(_on_phase_changed)
 	GameManager.match_paused.connect(_on_match_paused)
 	GameManager.match_resumed.connect(_on_match_resumed)
+	# ★ 2026-10-31 修（断点C：联机打完一局游戏直接消失）：
+	#   match_ended 全项目只连了 sim 专用的 _on_sim_match_ended（其结尾无条件 get_tree().quit()），
+	#   联机 host 一终局就把进程关掉，结算界面/回大厅全部无从谈起。
+	#   这里补一条**联机专用**订阅（_is_net_match 守卫，单机/sim 一律短路，零影响）。
+	GameManager.match_ended.connect(_on_net_match_ended)
 
 	if field_zone:
 		field_zone.player_transition_completed.connect(_on_player_transition_completed)
@@ -170,12 +182,16 @@ func _ready() -> void:
 	if auto_simulate:
 		event_bus.log_enabled = true
 
-	# === 工单01 S5-2：联机会话配置自认领（大厅 change_scene 进入时 bm._match_config 为空，从 session 取）===
-	if NetManager.active and _match_config.is_empty() and NetManager.session != null and not NetManager.session._match_config.is_empty():
-		configure_match(NetManager.session._match_config)
+	# === 工单01 S5-2：联机会话配置自认领（已上移到 _ready 开头、_setup_teams 之前——见上方修复注释）===
 	# === 工单01 S5-2：联机 guest 副本模式（快照驱动渲染+输入上行；不做本地模拟/开赛）===
 	if NetManager.active and NetManager.session != null and not NetManager.session.is_host:
 		_net_guest_init()
+	# === 断点B 修复（2026-10-31）：大厅层不是 current_scene，切场景换不掉它 → 战场进场后主动接管销毁 ===
+	_net_adopt_lobby()
+	# === 工单01 主人实测反馈：联机 host 进战场自动开赛（S7 备战门 UI 一期未接——单机备战面板语义不适用联机）===
+	# （不动 sim_half_duration_override：e2e worker 依赖其预设；真机本就为 0=正常时长）
+	if NetManager.active and NetManager.session != null and NetManager.session.is_host and not auto_simulate:
+		call_deferred("_on_prep_match_started")
 
 	# === 3D 场景桥接层（USE_3D_SCENE=true 时激活；2D 逻辑零改动，bridge 只读同步）===
 	if USE_3D_SCENE and (not auto_simulate or full_ai_observe):  # sim 强制纯 2D（基线可比）；--fullai 观察模式保留 3D（10工单P1）
@@ -294,8 +310,174 @@ func configure_match(config: Dictionary) -> void:
 	_match_config = config
 
 
+# ══════════════ 断点C：联机终局收尾（2026-10-31）══════════════
+# 问题：match_ended 只连了 sim 专用回调（结尾无条件 quit），联机 host 一终局进程就没了。
+# 修法：联机专用订阅——host 广播 RESULT 但不 quit；挂 30 秒回大厅；guest 只等 RESULT。
+var _is_net_match: bool = false        # 本局是否联机对局（host 在开赛时置位）
+
+
+## ★ 2026-11-01：客机窗口焦点提示（双开测试用；只在 guest 侧创建）
+## 为什么要有：双窗口下键鼠只送给聚焦窗口，没聚焦时操作无回显，肉眼极难判断。
+var _guest_focus_hint: Label = null
+
+func _setup_guest_focus_hint() -> void:
+	if ui_layer == null:
+		return
+	if _guest_focus_hint != null and is_instance_valid(_guest_focus_hint):
+		_guest_focus_hint.queue_free()
+	var lb := Label.new()
+	lb.name = "GuestFocusHint"
+	lb.text = "客机窗口"
+	lb.add_theme_font_size_override("font_size", 16)
+	lb.position = Vector2(12, 46)   # 避开 HUD 顶栏（计时在 y≈8~38）
+	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_layer.add_child(lb)
+	_guest_focus_hint = lb
+
+
+func _update_guest_focus_hint() -> void:
+	if _guest_focus_hint == null or not is_instance_valid(_guest_focus_hint):
+		return
+	var focused := DisplayServer.window_is_focused()
+	_guest_focus_hint.text = "客机窗口 · 焦点：%s%s" % [
+		"有（键鼠生效）" if focused else "无（点一下本窗口）",
+		"" if focused else "  ← 键鼠当前发给了另一个窗口"]
+	_guest_focus_hint.add_theme_color_override("font_color",
+		Color(0.55, 1.0, 0.55) if focused else Color(1.0, 0.45, 0.45))
+
+
+## ★ 2026-11-01：联机对局"失焦大字提示"（host/guest 都显示）
+## 单机双开时，键鼠只送当前聚焦窗口；没聚焦的窗口按键完全没反应，
+## 玩起来就是"我这个窗口死了"。这里在不聚焦时盖一条居中大字，直接告诉玩家"点我"。
+var _focus_banner: Label = null
+
+func _ensure_focus_banner() -> void:
+	if _focus_banner != null and is_instance_valid(_focus_banner):
+		return
+	if ui_layer == null:
+		return
+	var lb := Label.new()
+	lb.name = "FocusBanner"
+	lb.text = "本窗口未获得焦点\n点一下这个窗口，键鼠才会生效"
+	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lb.add_theme_font_size_override("font_size", 30)
+	lb.add_theme_color_override("font_color", Color(1.0, 0.86, 0.35))
+	lb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lb.visible = false
+	ui_layer.add_child(lb)
+	_focus_banner = lb
+
+
+func _update_focus_banner() -> void:
+	if _focus_banner == null or not is_instance_valid(_focus_banner):
+		return
+	_focus_banner.visible = not DisplayServer.window_is_focused()
+
+
+## ★ 2026-11-01：联机对局判定（host/guest 通吃；sim/e2e 一律 false，单机与基线零影响）
+## 与 _is_net_match 的区别：后者只有 host 开赛时置位，guest 永远为 false，不能用于"两端都要走"的分支。
+func _is_net_battle() -> bool:
+	return NetManager.active and NetManager.session != null and not auto_simulate
+
+
+## ★ 2026-11-01：guest 端一次性自检（实机排查用；只打一行日志，不参与任何判定）
+var _is_net_guest: bool = false
+var _guest_selftest_done: bool = false
+
+func _maybe_guest_selftest() -> void:
+	if _guest_selftest_done or _net_bridge == null:
+		return
+	if _net_bridge.latest_snap.is_empty() and _net_bridge.apply_calls < 5:
+		return
+	_guest_selftest_done = true
+	var hud_node: CanvasItem = ui_layer.get_node_or_null("HUD") if ui_layer != null else null
+	var d3d_ok := false
+	if bridge_3d != null and is_instance_valid(bridge_3d):
+		var rect = bridge_3d.get("_display_rect")
+		d3d_ok = rect != null and is_instance_valid(rect) and rect.visible
+	print("[Net] guest 自检：快照帧=%s 应用次数=%d HUD=%s 3D显示=%s match_started=%s 阶段=%d 计时=%.1f 暂停=%s" % [
+		str(_net_bridge.last_snap_frame), _net_bridge.apply_calls,
+		str(hud_node != null and hud_node.visible), str(d3d_ok), str(match_started),
+		int(GameManager.match_phase), GameManager.match_time, str(GameManager.is_paused)])
+var _net_match_ended: bool = false     # 收尾已执行（防 match_ended / phase_changed 双触发）
+var _net_return_timer: float = -1.0    # 回大厅倒计时
+var _net_return_done: bool = false
+
+
+## match_ended 的联机专用订阅（单机/sim 一律短路，_on_sim_match_ended 行为零变化）
+func _on_net_match_ended(score_a: int, score_b: int, result: String) -> void:
+	if not NetManager.active or auto_simulate or NetManager.session == null:
+		return
+	if _net_match_ended:
+		return
+	_net_match_ended = true
+	var session = NetManager.session
+	if session.is_host and _net_bridge != null:
+		var winner := "A" if score_a > score_b else ("B" if score_b > score_a else "draw")
+		session.end_match({"score": {"A": score_a, "B": score_b}, "winner": winner,
+			"reason": "normal", "result": result})
+		print("[Net] 联机终局已广播：A %d : %d B" % [score_a, score_b])
+	else:
+		print("[Net] guest 不本地结算，等待房主 RESULT")
+	# 联机绝不 quit 进程（quit 仅属 sim 路径），30 秒后回大厅
+	_net_return_timer = 30.0
+	print("[Net] 30 秒后自动返回大厅")
+
+
+## 联机终局返回大厅：会话复位 + 切回主菜单（不碰单机状态字段）
+func _net_return_to_menu() -> void:
+	if _net_return_done:
+		return
+	_net_return_done = true
+	print("[Net] 返回大厅")
+	if NetManager.session != null and not NetManager.session.is_host:
+		NetManager.leave()
+	get_tree().change_scene_to_file.call_deferred("res://scenes/main/main_menu.tscn")
+
+
+## 断点B 修复（2026-10-31）：联机开赛后接管并销毁孤儿大厅层
+## 背景：大厅层由 main_menu.gd:378-380 以 new() 叠在主菜单上，**不是 current_scene**——
+##       change_scene_to_file 只换 current_scene，大厅层会变成孤儿节点继续绘制在屏幕上
+##       （房间槽位/准备按钮一像素不变＝玩家报"点开始没反应"的直因）。
+## 查找要点（两次踩坑）：
+##   ①new() 出来的节点以脚本 resource_path 作名字且**不带 .gd**，按名字前缀找会漏
+##   ②大厅层可能挂在 main_menu 之下（真机）或测试实现层之下（套件），**只扫 root 直子层会漏**
+##   → 必须**全树递归**按 get_script().resource_path 找。
+## 销毁要点：call_deferred → 避开 change_scene 的节点增删临界区（"Parent node is busy"）。
+func _net_adopt_lobby() -> void:
+	if not NetManager.active or NetManager.session == null:
+		return
+	var root := get_tree().root
+	if root == null:
+		return
+	var targets: Array = []
+	_collect_lobby_layers(root, targets)
+	for node in targets:
+		if node.has_method("shutdown_after_handoff"):
+			node.call_deferred("shutdown_after_handoff")
+	if targets.size() > 0:
+		print("[Net] 接管大厅层 %d 个（延后销毁）" % targets.size())
+	else:
+		print("[Net] 未发现大厅层（可能是 e2e 直连场景，属正常）")
+
+
+## 递归收集全部 net_lobby_ui 实例（跳过自己，防自引用）
+func _collect_lobby_layers(node: Node, acc: Array) -> void:
+	if node == null or not is_instance_valid(node) or node == self:
+		return
+	var scr = node.get_script()
+	if scr != null and str(scr.resource_path).ends_with("scripts/ui/net_lobby_ui.gd"):
+		acc.append(node)
+		return   # 找到即停，不往已找到的大厅层内部再钻
+	for child in node.get_children():
+		_collect_lobby_layers(child, acc)
+
+
 ## 工单01 S5-2：guest 副本模式初始化（快照渲染；本地输入只上行不驱动）
 func _net_guest_init() -> void:
+	_is_net_guest = true
 	_net_bridge = NetBattleBridge.new()
 	_net_bridge.bm = self   # guest 侧桥必须持 battle 引用（apply_snapshot_to_scene 依赖 bm）
 	_net_bridge.bind_snapshots()
@@ -304,16 +486,131 @@ func _net_guest_init() -> void:
 		ai_mgr.set_physics_process(false)
 		ai_mgr.set_process(false)
 	if input_mgr != null:
-		input_mgr.set_controlled_player(null)   # 本地不受控：画面全由快照钉位
+		# ★ 2026-11-01 修（主人实机：guest 画面比例变形/视角不对）：
+		#   原来直接 set_controlled_player(null) → 相机没有跟随目标，视角与 host 完全不同。
+		#   改为**保留受控位**用于相机跟随与 HUD 显示；本地物理仍由快照钉位（不改这点）。
+		var own: CharacterBody2D = _net_local_player()
+		if own != null:
+			input_mgr.set_controlled_player(own)
+			print("[Net] guest 受控位已绑定本端球员（相机跟随）")
+		else:
+			input_mgr.set_controlled_player(null)
 	if preparation_ui != null and is_instance_valid(preparation_ui):
 		preparation_ui.visible = false
+	# ★ 2026-11-01 修（真双开实测：客机画面像贴图 / 3D 模型完全不动 / 双方像不在一个场）：
+	#   根因链：_setup_preparation_ui() 开场把 field_zone / ball / players 全部 visible=false（单机备战语义），
+	#   host 在 _on_prep_match_started 里有恢复块，而 **guest 从不走那条路** →
+	#   客机 field_zone.visible 恒为 false → 3D 桥 _process 每帧卡在 `if not field_visible: return`
+	#   → _sync_players/_sync_ball 一次都不执行 → 3D 代理钉在出生点。
+	#   实测佐证：客机 2D 坐标 -482/-426 与 host 完全一致，而 3D 代理恒为 -260/260。
+	#   修法：guest 进战场即恢复场地/球/球员可见（等价 host 开赛时的显隐块）。
+	if field_zone != null:
+		field_zone.visible = true
+	if ball_node != null:
+		ball_node.visible = true
+	for pl in team_a_players + team_b_players:
+		if pl != null and is_instance_valid(pl):
+			pl.visible = true
+	# ★ 2026-11-01 修（主人真双开：客机窗口键鼠没反应、画面像贴图）：
+	#   成因链：双窗口时 Windows 只把键鼠送给**当前聚焦**的窗口；客机窗口如果没拿到焦点，
+	#   键盘/鼠标事件根本进不了本进程 → Input.get_vector 恒 0 → 操作无回显，看起来像贴图。
+	#   这里做两件事：①进战场把客机窗口主动提到前台 ②HUD 左上角常驻一行"焦点状态"，
+	#   让"没聚焦"这件事以后肉眼可见（不再是玄学）。
+	DisplayServer.window_move_to_foreground()
+	_setup_guest_focus_hint()
+	# ★ 2026-11-01 修（主人实测：guest 端"完全没有实时画面/不可操作/看不到 HUD"）：
+	#   ①HUD 显式置可见（原来假设它一直是可见的，没有任何一处为 guest 兜底）
+	#   ②match_started / input_mgr.match_started 置 true —— guest **从不走** _on_prep_match_started，
+	#     这两个闸一直是 false（输入锁、动画刷新、部分 HUD 逻辑都以它为条件）
+	#   ③本地物理全停 —— 位置完全由快照钉位；否则本地 move_and_slide 会和外插进来的位置打架
+	#     （表现为画面抖动或"卡住不动"）
+	var hud_node: CanvasItem = ui_layer.get_node_or_null("HUD") if ui_layer != null else null
+	if hud_node != null:
+		hud_node.visible = true
+	match_started = true
+	if input_mgr != null:
+		input_mgr.match_started = true
+	for pl in team_a_players + team_b_players:
+		if pl != null and is_instance_valid(pl):
+			pl.set_physics_process(false)
 	# 对局聊天 HUD（S13.2/D23 最小版；主人在用窗口期仅落码未测）
-	var hud := Node.new()
+	# ★ 2026-11-01 修（实机报错 instance_create: Control 不能赋给 Node → 整段后续订阅失效）：
+	#   net_battle_chat_hud.gd 是 extends Control，容器必须也是 Control
+	var hud := Control.new()
 	hud.set_script(load("res://scripts/ui/net_battle_chat_hud.gd"))
 	add_child(hud)
+	# ★ 2026-10-31 修（主人实机：游客在战场里被踢出去却毫无提示）：
+	#   战场内**没有任何人订阅 host_lost**（全项目 grep：scripts/battle/*.gd 里 0 处），
+	#   所以 host 一断，guest 只是默默停在战场画面（本地 AI 已停、快照不来）＝"被踢"。
+	#   修：订阅 host_lost，给出可见提示并退回主菜单（D9 的 guest 侧最小落地）。
+	if NetManager.session != null and NetManager.session.has_signal("host_lost"):
+		NetManager.session.host_lost.connect(_on_host_lost_in_battle)
+	# ★ 2026-10-31 修（guest 终局无收尾）：_on_net_match_ended 挂在 GameManager.match_ended 上，
+	#   但 guest 端 game_manager._process 被禁本地推进 → 该信号**永不触发**，
+	#   于是 guest ①不回大厅 ②把宿主正常退出误判成掉线。改为订阅会话的 match_result 记终局。
+	if NetManager.session != null and NetManager.session.has_signal("match_result"):
+		NetManager.session.match_result.connect(_on_net_guest_result)
+	# ★ 2026-11-01：guest 侧副本球员也要装技能（HUD 显示用）。
+	#   注意 _on_prep_match_started 只有 host 会调（_ready 里 is_host 守卫），guest 必须在这里装。
+	_net_equip_spirits_from_picks()
 	print("[Net] guest 副本模式：快照驱动渲染+输入上行+聊天 HUD")
 
+
+## guest：找到"本端玩家"对应的战场球员（用于相机跟随；按 roster 里的 peer_id 匹配）
+func _net_local_player() -> CharacterBody2D:
+	if NetManager.session == null:
+		return null
+	var my_peer := NetManager.session.local_peer_id()
+	for roster_key in ["roster_a", "roster_b"]:
+		var roster: Array = _match_config.get(roster_key, [])
+		var players: Array = team_a_players if roster_key == "roster_a" else team_b_players
+		for i in mini(roster.size(), players.size()):
+			if int((roster[i] as Dictionary).get("peer_id", 0)) == my_peer:
+				var pl = players[i]
+				if pl != null and is_instance_valid(pl):
+					return pl
+	return null
+
+
+## guest 收到房主 RESULT：标记终局并启回大厅计时（与 host 侧 30s 口径一致）
+func _on_net_guest_result(_r: Dictionary) -> void:
+	if _net_match_ended:
+		return
+	_net_match_ended = true
+	print("[Net] guest 收到 RESULT，30 秒后返回大厅")
+	_net_return_timer = 30.0
+
+
+## 战场内 host 失联（game_view 侧最小处理：提示 + 回主菜单；完整 D9 托管/重连后置）
+var _host_lost_handled: bool = false
+
+func _on_host_lost_in_battle() -> void:
+	if _host_lost_handled:
+		return
+	# 终局后房主正常退出属预期，不当掉线处理
+	if _net_match_ended:
+		return
+	_host_lost_handled = true
+	print("[Net] *** 与房主失去连接，退出对局回主菜单")
+	if ui_layer != null:
+		var lb := Label.new()
+		lb.name = "DisconnectToast"
+		lb.text = "与房主失去连接，正在返回主菜单…"
+		lb.theme_type_variation = "LblTitle"
+		lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lb.set_anchors_preset(Control.PRESET_FULL_RECT)
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ui_layer.add_child(lb)
+	NetManager.leave()
+	await get_tree().create_timer(1.2).timeout
+	get_tree().change_scene_to_file.call_deferred("res://scenes/main/main_menu.tscn")
+
 ## guest 输入上行（20Hz 节流；移动走 InputMap 动作；4/5/6 技能槽边沿上行；聊天输入条打开时暂停上行防误发）
+## ★ 2026-11-01 扩（主人实机：联机 guest 只有走路+3个技能键，投球/瞄准/切人全没了）：
+##   补上三项，全部走既有的 InputCommand 载荷（不新增消息类型）：
+##     · 投球：鼠标左键 → 携带瞄准方向与力度
+##     · 切人：1/2/3 键 → target_id
+##   命中判定/球物理仍全部在 host 权威端执行，guest 只上报意图。
 func _net_guest_forward_input(delta: float) -> void:
 	_net_input_t += delta
 	if _net_input_t < 0.05:
@@ -330,10 +627,47 @@ func _net_guest_forward_input(delta: float) -> void:
 		if pressed and not prev:
 			slot = i
 		_net_skill_prev[key] = pressed
-	# 变化触发式上行（业界做法）：零输入且无技能事件不发包（省带宽；host 侧 0.5s 超时归零）
-	if mv == Vector2.ZERO and slot == -1:
+	# 切人：1/2/3 → target_id（0/1/2）
+	var switch_idx := -1
+	for i in range(3):
+		var k2: int = [KEY_1, KEY_2, KEY_3][i]
+		var p2 := Input.is_key_pressed(k2)
+		var pr2: bool = _net_switch_prev.get(k2, false)
+		if p2 and not pr2:
+			switch_idx = i
+		_net_switch_prev[k2] = p2
+	# 投球：鼠标左键边沿 + 当前光标方向/力度
+	var do_throw := false
+	var aim := Vector2.ZERO
+	var power := 0.5
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if not _net_throw_prev:
+			do_throw = true
+			var lp := get_local_mouse_position()
+			var own: Node = input_mgr.controlled_player if input_mgr else null
+			if own != null and is_instance_valid(own):
+				var own2d := own as Node2D
+				if own2d != null:
+					aim = (lp - own2d.global_position).normalized()
+				else:
+					aim = Vector2.RIGHT
+			else:
+				aim = Vector2.RIGHT
+		_net_throw_prev = true
+	else:
+		_net_throw_prev = false
+	# 变化触发式上行：零输入且无事件不发包（省带宽；host 侧 0.5s 超时归零）
+	if mv == Vector2.ZERO and slot == -1 and switch_idx == -1 and not do_throw:
 		return
-	NetManager.session.send_input_command(mv, slot)
+	var cmd: Dictionary = NetSchema.make_input_command(
+		NetManager.session.local_peer_id(), 0, mv, slot, switch_idx)
+	if do_throw:
+		cmd["aim_dir"] = aim
+		cmd["throw_power"] = power
+	NetManager.session.transport.send_to_host(NetSchema.MSG_INPUT_CMD, cmd)
+
+var _net_switch_prev: Dictionary = {}
+var _net_throw_prev: bool = false
 
 var _net_input_t: float = 0.0
 var _net_skill_prev: Dictionary = {}
@@ -361,11 +695,19 @@ func _setup_net_teams_impl() -> void:
 		team_b_players.append(pl)
 		pl.set_meta("net_human_peer", int(e.get("peer_id", 0)))
 	# COOP 空敌侧=AI 默认三人（§二：队伍B=3 AI）
-	if rb.is_empty():
+	# ★ 2026-10-31 修（主人实机截图：1v1 却生成 3 个敌人）：
+	#   原条件只有 rb.is_empty()，**没判模式**——1v1 时 roster_b 一旦为空（或 guest peer 没对上）
+	#   就给 B 队无条件塞 3 个 AI，变成 3v3。is_1v1 变量在 :388 已算好却只用在了出生点上。
+	#   修法：AI 补位只在**非 1v1**模式生效；1v1 的 B 队永远是单人类位。
+	if rb.is_empty() and not is_1v1:
 		var ai_ids := ["char_004", "char_005", "char_006"]
 		var ai_pos := [Vector2(260, -130), Vector2(320, 0), Vector2(260, 130)]
 		for i in 3:
 			team_b_players.append(_create_player(ai_ids[i], "b", false, ai_pos[i]))
+	# 1v1 兜底：B 队必须恰好 1 人（roster_b 缺失时给一个 AI，不补三人）
+	if is_1v1 and team_b_players.is_empty():
+		team_b_players.append(_create_player("char_004", "b", false, Vector2(260, 0)))
+		print("[Net] 1v1 兜底：B 队补 1 个 AI（roster_b 为空）")
 	var na := team_a_players.size()
 	var nb := team_b_players.size()
 	print("[Net] 联机阵容生成（%s）: A=%d 人 B=%d 人" % [str(_match_config.get("mode")), na, nb])
@@ -378,6 +720,16 @@ func _setup_teams() -> void:
 	# 工单01 S5：联机阵容（configure_match 下发）——三档通用：roster 条目按 slot 落标准点位，空侧=AI 默认三人
 	if NetManager.active and not _match_config.is_empty():
 		_setup_net_teams_impl()
+		# ★ 2026-11-01 修（主人实机：host 自己也控制不了球员）：
+		#   _setup_net_teams_impl 提前 return，**跳过了单机分支末尾的 set_controlled_player**，
+		#   导致联机对局里连 host 都没有受控位（相机不跟随、不能投球）。
+		#   这里补：host 绑定自己 A 队 0 号位；guest 由 _net_guest_init 绑定本端球员。
+		if input_mgr != null and team_a_players.size() > 0:
+			var host_is_host: bool = NetManager.session == null or NetManager.session.is_host
+			if host_is_host:
+				input_mgr.all_team_players = team_a_players
+				input_mgr.set_controlled_player(team_a_players[0])
+				print("[Net] host 受控位已绑定 A 队 0 号位")
 		return
 
 	var team_a_ids := ["char_001", "char_002", "char_003"]
@@ -496,6 +848,26 @@ func _on_throw_requested(direction: Vector2, power: float) -> void:
 	ball_node.launch(player.global_position, direction, damage, max_dist, player, skills, throw_start_z, throw_pitch)
 	# P1 发球后清路径高亮（场地光标常驻，由 cursor 信号继续驱动）
 	_clear_path_highlights()
+
+
+## ★ 2026-11-01：host 侧执行 guest 上报的投球（照抄 _on_throw_requested 的球物理，仅换成指定球员）
+## guest 只报"往哪投、多大力"，命中/伤害/球轨迹全部在这里算，保持 host 权威。
+func apply_remote_throw(player: CharacterBody2D, direction: Vector2, power: float) -> void:
+	if player == null or not is_instance_valid(player):
+		return
+	if not player.is_carrying_ball:
+		return
+	var damage: float = player._get_effective_value("attack", player.attack_power)
+	var max_dist: float = 300.0 + power * 500.0
+	var skills: Array[Dictionary] = []
+	for skill_id in player.equipped_skills:
+		var skill_data: Dictionary = DataManager.get_skill_by_id(str(skill_id))
+		if not skill_data.is_empty():
+			skills.append(skill_data)
+	player.set_carrying_ball(false)
+	# guest 无本地瞄准高度数据：地面发球（start_z=-1 恒高，与单机默认一致）
+	ball_node.launch(player.global_position, direction, damage, max_dist, player, skills, -1.0, 0.0)
+	print("[Net] 执行远端投球：%s 方向=%s 力度=%.2f" % [str(player.char_data.get("name", "?")), str(direction), power])
 
 
 func _on_throw_cancelled() -> void:
@@ -738,6 +1110,22 @@ func _process(delta: float) -> void:
 	# 累计比赛时长
 	if match_started and not GameManager.is_paused:
 		match_duration += delta
+	# 断点C：联机终局回大厅倒计时
+	if _net_return_timer > 0.0:
+		_net_return_timer -= delta
+		if _net_return_timer <= 0.0:
+			_net_return_timer = -1.0
+			_net_return_to_menu()
+	# 2026-11-01：联机中场倒计时文案
+	if _is_net_half:
+		_update_net_half_notice()
+	# 2026-11-01：客机窗口焦点提示（每帧刷，成本仅一次字符串拼接）
+	if _is_net_guest:
+		_update_guest_focus_hint()
+	# 2026-11-01：联机对局失焦大字提示（host/guest 通用）
+	if _is_net_battle():
+		_ensure_focus_banner()
+		_update_focus_banner()
 	# 工单01 S5：联机 host 快照 20Hz 出向
 	if _net_bridge != null:
 		_net_bridge.tick(delta)
@@ -748,6 +1136,7 @@ func _process(delta: float) -> void:
 		else:
 			_net_bridge.apply_snapshot_to_scene(delta)
 			_net_guest_forward_input(delta)
+			_maybe_guest_selftest()
 	
 	_check_violations()
 	_update_all_player_arrows()
@@ -807,6 +1196,19 @@ func _on_phase_changed(new_phase: int) -> void:
 			# 自动模拟模式跳过备战面板，直接等倒计时进入下半场
 			if auto_simulate:
 				return
+			# ★ 2026-11-01 修（主人实测：联机中场双方不同步、且推不动下一阶段）：
+			#   原实现无条件走单机中场：弹备战面板 + 藏场地/球/球员/HUD + 要求本地点按钮/等倒计时，
+			#   联机下 guest 没有这条流程（且 host 端那套"本地备战"语义根本不存在）→ 两端各走各的。
+			#   联机分支：不弹单机面板、不藏场地，只压一条"中场休息"提示 + 冻结，
+			#   GameManager 的中场倒计时到点自动进下半场（不依赖任何人点按钮）。
+			if _is_net_battle():
+				_is_net_half = true
+				match_started = false
+				if input_mgr:
+					input_mgr.match_started = false
+				_freeze_all_for_half_time()
+				_show_net_half_notice()
+				return
 			_is_half_time_prep = true
 			# 锁定输入（比赛停止，但倒计时继续）
 			match_started = false
@@ -818,6 +1220,18 @@ func _on_phase_changed(new_phase: int) -> void:
 			_show_half_time_prep()
 		GameManager.MatchPhase.SECOND_HALF:
 			print("[Match] 下半场开始!")
+			# ★ 2026-11-01：联机中场收尾（撤提示 + 解锁 + 球恢复），与单机备战面板分支并列
+			if _is_net_half:
+				_is_net_half = false
+				_hide_net_half_notice()
+				match_started = true
+				if input_mgr:
+					input_mgr.match_started = true
+				if ball_node != null and "is_active" in ball_node:
+					ball_node.is_active = true
+				if ai_mgr != null and ai_mgr.has_method("refresh_all_speeds"):
+					ai_mgr.refresh_all_speeds()
+				print("[Net] 联机中场结束，自动进入下半场")
 			# 从中场休息恢复：隐藏备战面板、恢复场地、解锁输入
 			if _is_half_time_prep:
 				_is_half_time_prep = false
@@ -842,6 +1256,13 @@ func _on_phase_changed(new_phase: int) -> void:
 			# 比赛结束，清空已吃食物
 			if NutritionManager != null:
 				NutritionManager.clear_active_food()
+			# ★ 2026-11-01 修（主人实测：联机终局端到"结算"就走不动 / 弹的是单机结算）：
+			#   联机结算入口只有一个：会话 RESULT（host 广播 → guest 收）+ 30 秒回大厅（_on_net_match_ended）。
+			#   若在这里再弹单机结算界面，就会出现"两套收尾打架 + 联机重复发单人奖励/战绩"。
+			#   单机/sim 路径零影响（_is_net_battle() 在 sim 恒 false）。
+			if _is_net_battle():
+				print("[Net] 联机终局：跳过单机结算界面（会话 RESULT 已发，30 秒后回大厅）")
+				return
 			# 停止个人数据采集
 			if player_stats:
 				player_stats.stop_recording()
@@ -864,6 +1285,43 @@ func _freeze_all_for_half_time() -> void:
 	if ball_node and ball_node.has_method("set"):
 		ball_node.is_active = false
 	print("[Match] 中场休息：全场已冻结")
+
+
+## ★ 2026-11-01 联机中场提示（替代单机备战面板）
+## 要点：不藏场地/球/球员（联机两边都要看得见场上），不依赖点击，倒计时到点自动进下半场。
+var _is_net_half: bool = false
+var _net_half_label: Label = null
+
+func _show_net_half_notice() -> void:
+	_hide_net_half_notice()
+	if ui_layer == null:
+		return
+	var lb := Label.new()
+	lb.name = "NetHalfNotice"
+	lb.text = "中场休息"
+	lb.theme_type_variation = "LblTitle"
+	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lb.add_theme_font_size_override("font_size", 52)
+	lb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_layer.add_child(lb)
+	_net_half_label = lb
+	print("[Net] 联机中场：显示休息提示（不弹单机备战面板，倒计时自动进下半场）")
+
+
+func _hide_net_half_notice() -> void:
+	if _net_half_label != null and is_instance_valid(_net_half_label):
+		_net_half_label.queue_free()
+	_net_half_label = null
+
+
+## 每帧刷新联机中场倒计时文案（只在联机中场期间生效）
+func _update_net_half_notice() -> void:
+	if _net_half_label == null or not is_instance_valid(_net_half_label):
+		return
+	var left: float = maxf(0.0, GameManager.match_time)
+	_net_half_label.text = "中场休息　%02d:%02d" % [int(left) / 60, int(left) % 60]
 
 
 ## 显示中场休息备战面板（倒计时自动结束，无需玩家点按钮）
@@ -1795,6 +2253,9 @@ func _on_spirit_changed(index: int, spirit_id: String) -> void:
 
 var _pre_match_equipment: Dictionary = {}
 
+## Gate A 幂等闸：首次开场 start_match 只执行一次（中场恢复走 _is_half_time_prep 分支，不受影响）
+var _match_first_start_done: bool = false
+
 
 func _on_prep_match_started() -> void:
 	"""备战界面点击开始比赛后:恢复场地、开始比赛、发球、解锁输入"""
@@ -1804,7 +2265,15 @@ func _on_prep_match_started() -> void:
 		_net_bridge = NetBattleBridge.new()
 		_net_bridge.attach(self, NetManager.session)
 		_net_bridge.bind_commands()
+		_is_net_match = true
 		print("[Net] 战斗桥已挂接（host 权威出向+远端指令驱动）")
+
+	# ★ 2026-11-01：联机开赛即按选角结果装元灵/技能（原代码只有 sim 才装 → 联机零技能、发不了球）
+	if _is_net_match or (NetManager.active and NetManager.session != null):
+		_net_equip_spirits_from_picks()
+		# guest 侧副本球员也要有技能（仅供 HUD 显示图标；实际释放仍由 host 权威执行）
+		if NetManager.session != null and not NetManager.session.is_host:
+			_net_equip_spirits_from_picks()
 
 	# 重新计算所有球员的属性加成（确保备战界面换的装备/吃的食物生效）
 	for player: CharacterBody2D in team_a_players + team_b_players:
@@ -1874,7 +2343,15 @@ func _on_prep_match_started() -> void:
 			_pre_match_equipment = PlayerSaveManager.get_all_equipped()
 
 		# 正式开始比赛
-		GameManager.start_match()
+		# ★ 2026-10-31 修（Gate A：start_match 被调两次 → 上半场时间重算/首球重发/比分清零）：
+		#   单机正常路径下本人只会走一次；但_ready 的联机自动开赛 + 后续真人/逻辑重复调用时
+		#   会二次执行。start_match() 内部会把比分归零并重置半场时间——调用两次＝开球重发。
+		#   修：首次开场加幂等闸；中场恢复走 else 分支（_is_half_time_prep），不受影响。
+		if _match_first_start_done:
+			print("[Match] 开场已执行过，跳过重复 start_match（Gate A 幂等）")
+		else:
+			_match_first_start_done = true
+			GameManager.start_match()
 
 		# === P1方案A：自动模拟模式下创建指标采集器 + 加速 ===
 		if auto_simulate:
@@ -2177,6 +2654,45 @@ func _auto_equip_spirits_for_sim() -> void:
 			player.equip_spirit(spirit_data)
 			spirit_index += 1
 	print("[Sim] 自动装备元灵完成")
+
+
+## ★ 2026-11-01 修（主人实机：联机里技能根本没导入、发球都发不了）：
+##   原代码只有 auto_simulate（跑测试）才装元灵，联机对局 auto_simulate=false → 一个技能都没有。
+##   联机装技能的**原始链路**照抄备战面板（preparation_ui.gd:1660 `player.equip_spirit(spirit_data)`）：
+##   区别只在于数据来源——优先用**选角阶段锁定的 spirit_id**（这才是玩家的选择），
+##   选角缺失（超时/AI 补选异常）才按顺序兜底，与 sim 同款。
+func _net_equip_spirits_from_picks() -> void:
+	var equipped := 0
+	for roster_key in ["roster_a", "roster_b"]:
+		var roster: Array = _match_config.get(roster_key, [])
+		var players: Array = team_a_players if roster_key == "roster_a" else team_b_players
+		for i in mini(roster.size(), players.size()):
+			var pl: CharacterBody2D = players[i]
+			if pl == null or not is_instance_valid(pl) or not pl.has_method("equip_spirit"):
+				continue
+			var sid := str((roster[i] as Dictionary).get("spirit_id", ""))
+			var sd: Dictionary = DataManager.get_spirit_by_id(sid) if sid != "" else {}
+			if sd.is_empty():
+				# 选角缺失兜底：按序号取一个正式元灵（不重复）
+				var spirits = DataManager.spirits
+				if spirits.is_empty():
+					continue
+				sd = spirits[equipped % spirits.size()]
+			pl.equip_spirit(sd)
+			equipped += 1
+	# 无 roster（walk-in 或 AI 补位）的球员也必须有技能，否则同样是"打不了"
+	if equipped < (team_a_players.size() + team_b_players.size()):
+		var spirits = DataManager.spirits
+		if not spirits.is_empty():
+			var k := 0
+			for pl2: CharacterBody2D in team_a_players + team_b_players:
+				if pl2 == null or not is_instance_valid(pl2):
+					continue
+				if pl2.has_method("get_equipped_skills") and pl2.get_equipped_skills().is_empty():
+					pl2.equip_spirit(spirits[k % spirits.size()])
+					k += 1
+					equipped += 1
+	print("[Net] 联机技能导入完成：%d 名球员已装备元灵" % equipped)
 
 
 # ===== 结算界面 =====

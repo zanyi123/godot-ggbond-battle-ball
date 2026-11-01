@@ -20,6 +20,7 @@ var _status: Label
 
 var _slots_box: VBoxContainer
 var _btn_ready: Button
+var _btn_start: Button = null
 var _chat_log: RichTextLabel
 var _chat_edit: LineEdit
 
@@ -32,6 +33,9 @@ var _bound: NetSession = null
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# ★ 2026-10-31 修：被 new() 实例化时 _ready 阶段 size 可能仍为 0（父节点还没布局），
+	#   导致整层 UI 挤到左上角看不见。用 set_deferred 在布局完成后铺满。
+	set_deferred("size", get_viewport_rect().size)
 	# ★ 2026-10-30 U0-6 排版规范落地：根节点统一挂 Theme（字号/色值/框件全继承）
 	theme = UiTheme.shared()
 	_build_ui()
@@ -45,6 +49,11 @@ func _exit_tree() -> void:
 	if _listener != null:
 		_listener.stop()
 		_listener = null
+	# 账号面板已重挂视口根：随大厅退场回收（防泄漏/防僵尸面板）
+	# ⚠ _exit_tree 可能在 change_scene 的节点增删临界区内被调（10-31 主人错误栈实证）——
+	# remove_child 同步调用必炸 "Parent node is busy"；queue_free=deferred 自摘除，安全
+	if _account_panel != null and is_instance_valid(_account_panel) and _account_panel.get_parent() != null:
+		_account_panel.queue_free()
 
 # ══════════ UI 构建（手排坐标，对齐 main_menu 风格） ══════════
 
@@ -167,21 +176,25 @@ func _build_ui() -> void:
 	_slots_box.position = Vector2(516, 114)
 	_slots_box.size = Vector2(560, 230)
 	add_child(_slots_box)
-	_btn_ready = UiLayout.make_primary_button("准 备", 160)
+	# U0-6 §四：一屏最多一个主按钮 —— 建房已是主按钮，准备降为次按钮
+	_btn_ready = UiLayout.make_ghost_button("准 备", 160)
 	_btn_ready.text = "准 备"
 	_btn_ready.position = Vector2(516, 356)
 	_btn_ready.pressed.connect(_on_ready)
 	add_child(_btn_ready)
+	# 工单01 主人实测反馈：双就绪自动过门无显式反馈——加队长"开始比赛"按钮（立即过门，不等满 20s）
+	var btn_start := Button.new()
+	btn_start.text = "开始比赛（队长）"
+	btn_start.position = Vector2(876, 356)
+	btn_start.size = Vector2(200, 44)
+	btn_start.pressed.connect(_on_lobby_start)
+	add_child(btn_start)
+	_btn_start = btn_start
 	var btn_leave := UiLayout.make_danger_button("离 开", 160)
 	btn_leave.text = "离开房间"
 	btn_leave.position = Vector2(696, 356)
 	btn_leave.pressed.connect(_on_leave)
 	add_child(btn_leave)
-	_chat_log = RichTextLabel.new()
-	_chat_log.position = Vector2(516, 414)
-	_chat_log.size = Vector2(560, 400)
-	_chat_log.scroll_following = true
-	_chat_log.bbcode_enabled = false
 	# ── 聊天区（2026-10-30 第4批：挂接 C6 聊天件 2 件）
 	#   net_chat_panel.png   → 房间聊天栏皮肤（560×400，对齐本区尺寸）
 	#   net_chat_inputbar.png→ 输入条皮肤
@@ -189,8 +202,8 @@ func _build_ui() -> void:
 	var chat_panel_tex := _load_tex("res://assets/ui/popup/net_chat_panel.png")
 	var chat_bg := PanelContainer.new()
 	chat_bg.name = "ChatPanelSkin"
-	chat_bg.position = Vector2(508, 406)
-	chat_bg.size = Vector2(576, 416)
+	chat_bg.position = Vector2(512, 500)
+	chat_bg.size = Vector2(568, 300)
 	chat_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if chat_panel_tex != null:
 		var sb := StyleBoxTexture.new()
@@ -204,8 +217,8 @@ func _build_ui() -> void:
 	add_child(chat_bg)
 
 	_chat_log = RichTextLabel.new()
-	_chat_log.position = Vector2(524, 422)
-	_chat_log.size = Vector2(544, 372)
+	_chat_log.position = Vector2(524, 512)
+	_chat_log.size = Vector2(544, 276)
 	_chat_log.scroll_following = true
 	_chat_log.bbcode_enabled = false
 	# 聊天栏皮肤在背后，日志本体透明
@@ -246,8 +259,14 @@ func _label(t: String, pos: Vector2, sz: Vector2, fs: int, col: Color = Color(0.
 
 func _start_discovery() -> void:
 	_listener = NetTransport.DiscoveryListener.new()
-	if not _listener.start(NetSchema.PORT_DISCOVERY):
-		_set_status("发现端口 %d 被占用（可用手动 IP 直连）" % NetSchema.PORT_DISCOVERY)
+	# ★ 2026-11-01 修（主人实测：单机双开时客机的"局域网房间"永远空）：
+	#   发现端口原先写死 7778，同机第二个实例绑不上 → 收不到任何信标。
+	#   改为按候选槽顺延（7778 → 7779 → 7780）；host 侧已同步向全部候选槽发信标。
+	var bound := _listener.start_first_free(NetSchema.PORT_DISCOVERY_CANDIDATES)
+	if bound < 0:
+		_set_status("自动发现不可用（%s 全被占用，请用下方手动 IP 直连）" % str(NetSchema.PORT_DISCOVERY_CANDIDATES))
+	elif bound != NetSchema.PORT_DISCOVERY:
+		_set_status("本机双开模式：发现端口用 %d（房主信标会同时发到 %s）" % [bound, str(NetSchema.PORT_DISCOVERY_CANDIDATES)])
 
 func _process(delta: float) -> void:
 	if _listener != null:
@@ -307,6 +326,11 @@ func _join_ip(ip: String) -> void:
 	else:
 		_set_status("连接发起失败：%s" % ip)
 
+## 队长显式开赛（host 才可点；guest 置灰提示）
+func _on_lobby_start() -> void:
+	if NetManager.session != null:
+		NetManager.session.lobby_start()
+
 func _on_ready() -> void:
 	if NetManager.session != null:
 		NetManager.session.set_local_ready(not _is_local_ready())
@@ -336,6 +360,22 @@ func _on_chat_submit(text: String) -> void:
 	NetManager.session.send_chat(text)
 	_chat_edit.clear()
 
+## 战场接管后的交棒收尾（2026-10-31 断点B修复）
+## 背景：本层是 main_menu 的 new() 子节点，不是 current_scene——change_scene 换不掉它，
+##       切战场后它会变成孤儿层继续绘制在屏幕上（玩家报"点开始没反应"的直因）。
+## 由 battle_manager._ready 的 _net_adopt_lobby() 调用（deferred）。
+## 顺序要点：先停轮询+隐藏（防继续刷房间列表、防压住战场画面），再 queue_free（deferred 自摘除安全）。
+func shutdown_after_handoff() -> void:
+	set_process(false)          # 停房间列表刷新/发现轮询
+	visible = false             # 立即让出画面（Control 父层会压住 layer=1 的 3D 桥）
+	process_mode = Node.PROCESS_MODE_DISABLED
+	# 账号面板可能重挂在视口根（_on_open_account 的"三保险"），不随本层回收 → 显式清掉
+	if _account_panel != null and is_instance_valid(_account_panel):
+		_account_panel.queue_free()
+		_account_panel = null
+	print("[NetLobby] 已交棒给战场，大厅层退场")
+	queue_free()
+
 # ══════════ 会话绑定 ══════════
 
 ## 工单03：身份行刷新（游客/登录态各配色）
@@ -346,6 +386,40 @@ func _refresh_identity() -> void:
 		_identity.text = "身份：游客（%s）——游客身份本地保存，注册后可跨设备" % AccountManager.get_nickname()
 	else:
 		_identity.text = "身份：%s（已登录）" % AccountManager.get_nickname()
+
+## 工单03 具名 handler（嵌套 lambda 装配已废——msg 更新链路脆弱难测，bug_fix 10-31）
+var _acc_em: LineEdit = null
+var _acc_pw: LineEdit = null
+var _acc_nk: LineEdit = null
+var _acc_msg: Label = null
+
+func _on_acc_register() -> void:
+	if _acc_msg == null:
+		return
+	_acc_msg.text = "注册中…"
+	AccountManager.register(_acc_em.text.strip_edges(), _acc_pw.text, _acc_nk.text.strip_edges(), _on_acc_result)
+
+func _on_acc_login() -> void:
+	if _acc_msg == null:
+		return
+	_acc_msg.text = "登录中…"
+	AccountManager.login(_acc_em.text.strip_edges(), _acc_pw.text, _on_acc_result)
+
+func _on_acc_result(ok: bool, m: Variant) -> void:
+	if _acc_msg == null or not is_instance_valid(_acc_msg):
+		return
+	_acc_msg.text = str(m)
+	if ok:
+		_refresh_identity()
+
+func _on_acc_logout() -> void:
+	AccountManager.logout()
+	_refresh_identity()
+	if _acc_msg != null and is_instance_valid(_acc_msg):
+		_acc_msg.text = "已登出（游客模式）"
+
+func _on_acc_close() -> void:
+	_account_panel.visible = false
 
 ## 工单03：账号小面板（登录/注册/登出三动作；PocketBase 未配置时给接入提示）
 func _on_open_account() -> void:
@@ -359,7 +433,7 @@ func _on_open_account() -> void:
 	vb.add_theme_constant_override("separation", 8)
 	_account_panel.add_child(vb)
 	var title := Label.new()
-	title.text = "账号（当前：%s）" % ("游客 "+AccountManager.get_nickname() if AccountManager.is_guest() else AccountManager.get_nickname())
+	title.text = "账号面板 v2（当前：%s）" % ("游客 "+AccountManager.get_nickname() if AccountManager.is_guest() else AccountManager.get_nickname())
 	vb.add_child(title)
 	if AccountManager.PB_BASE_URL == "":
 		var hint := Label.new()
@@ -378,40 +452,43 @@ func _on_open_account() -> void:
 	var nk := LineEdit.new()
 	nk.placeholder_text = "昵称（注册用）"
 	vb.add_child(nk)
+	_acc_em = em
+	_acc_pw = pw
+	_acc_nk = nk
 	var msg := Label.new()
 	msg.add_theme_font_size_override("font_size", 13)
 	vb.add_child(msg)
+	_acc_msg = msg
 	var row := HBoxContainer.new()
 	vb.add_child(row)
 	var b_reg := Button.new()
 	b_reg.text = "注册"
-	b_reg.pressed.connect(func():
-		msg.text = "注册中…"
-		AccountManager.register(em.text.strip_edges(), pw.text, nk.text.strip_edges(), func(ok, m):
-			msg.text = str(m)
-			if ok:
-				_refresh_identity()))
+	b_reg.pressed.connect(_on_acc_register)
 	row.add_child(b_reg)
 	var b_login := Button.new()
 	b_login.text = "登录"
-	b_login.pressed.connect(func():
-		msg.text = "登录中…"
-		AccountManager.login(em.text.strip_edges(), pw.text, func(ok, m):
-			msg.text = str(m)
-			if ok:
-				_refresh_identity()))
+	b_login.pressed.connect(_on_acc_login)
 	row.add_child(b_login)
 	var b_logout := Button.new()
 	b_logout.text = "登出"
-	b_logout.pressed.connect(func():
-		AccountManager.logout()
-		_refresh_identity()
-		msg.text = "已登出（游客模式）")
+	b_logout.pressed.connect(_on_acc_logout)
 	row.add_child(b_logout)
 	var b_close := Button.new()
 	b_close.text = "关闭"
-	b_close.pressed.connect(func(): _account_panel.visible = false)
+	b_close.pressed.connect(_on_acc_close)
 	vb.add_child(b_close)
+	# 三保险 v2（10-31 修根因：原 move_child 用错父级=每开必炸 "Child is not a child of this node"）：
+	# 面板重挂到视口根=最后绘制者，逃脱大厅/主菜单一切后续层遮挡（乙线 U1 蒙层等全免疫）
+	var vroot := get_tree().root
+	if _account_panel.get_parent() != vroot:
+		_account_panel.get_parent().remove_child(_account_panel)
+		vroot.add_child(_account_panel)
+		_account_panel.position = Vector2(900, 100)   # lobby 全屏原点，全局坐标一致
+	_account_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	for le in [em, pw, nk]:
+		le.editable = true
+		le.focus_mode = Control.FOCUS_ALL
+	em.grab_focus()   # 开面板即聚焦首框（免点选；能直接打字=链路通）
 	_account_panel.visible = true
 
 func _on_session_changed() -> void:
@@ -459,6 +536,10 @@ func _refresh_slots(room: Dictionary) -> void:
 		]
 		line.add_theme_font_size_override("font_size", 17)
 		_slots_box.add_child(line)
+	if _btn_start != null:
+		var is_host_side: bool = NetManager.session != null and NetManager.session.is_host
+		_btn_start.disabled = not is_host_side
+		_btn_start.tooltip_text = "" if is_host_side else "由房主开始比赛"
 	if _btn_ready != null:
 		_btn_ready.text = "取消准备" if _is_local_ready() else "准备"
 
@@ -472,15 +553,45 @@ func _on_room_updated(room: Dictionary) -> void:
 
 func _on_state_changed(phase: String) -> void:
 	match phase:
+		NetSchema.PHASE_PICKING:
+			# ★ 2026-10-31 补挂：S3 选角（原实现漏了此分支 → 点开始后大厅静止 60 秒）
+			_show_pick_ui()
+			_set_status("选角中——各选一名球员与一只元灵")
 		NetSchema.PHASE_LOADING:
+			_close_pick_ui()   # 进入加载，选角层退场
 			_show_vs_cards()   # S4：盲选到此为止，本页首次亮阵（v1 文字卡；美术占位版=美术域移交单）
 			_set_status("加载中…")
 		NetSchema.PHASE_IN_MATCH:
+			_close_pick_ui()
 			_set_status("已开赛（M1：会话层直通；战斗内权威同步=S5 下一批接入）")
 		NetSchema.PHASE_RESULTS:
+			_close_pick_ui()
 			_set_status("比赛结束·结算中…")
 		NetSchema.PHASE_LOBBY:
+			_close_pick_ui()
 			_set_status("回到房间大厅")
+
+
+## S3 选角层（2026-10-31）：复用 C6 图标 + U0 Theme，不新做素材
+var _pick_ui: Control = null
+
+
+func _show_pick_ui() -> void:
+	if _pick_ui != null and is_instance_valid(_pick_ui):
+		return
+	var PickUIClass = load("res://scripts/ui/net_pick_ui.gd")
+	if PickUIClass == null:
+		push_warning("[NetLobby] net_pick_ui.gd 加载失败")
+		return
+	_pick_ui = PickUIClass.new()
+	_pick_ui.setup(NetManager.session)
+	add_child(_pick_ui)
+
+
+func _close_pick_ui() -> void:
+	if _pick_ui != null and is_instance_valid(_pick_ui):
+		_pick_ui.queue_free()
+		_pick_ui = null
 
 ## S4 VS 亮阵（v1 文字卡）：左己方·右敌方，含 S3 picks（char/spirit）
 func _show_vs_cards() -> void:
@@ -522,7 +633,9 @@ func _on_match_started(config: Dictionary) -> void:
 	# S5-2：开赛即进战场（配置由 battle_manager._ready 从 session._match_config 自认领；
 	# host=真人操控+备战面板；guest=副本模式快照渲染）
 	if not config.is_empty():
-		get_tree().change_scene_to_file("res://scenes/battle/battle_arena.tscn")
+		# match_started 由 session 帧驱动栈 emit（net_manager._process）——切场景必须 deferred
+		get_tree().change_scene_to_file.call_deferred("res://scenes/battle/battle_arena.tscn")
+
 
 func _on_match_result(result: Dictionary) -> void:
 	var score: Dictionary = result.get("score", {})
