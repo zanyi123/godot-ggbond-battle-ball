@@ -33,8 +33,7 @@ signal close_requested
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
-	size = Vector2(1440, 900)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_load_data()
 	_build_ui()
 	if spirits_data.size() > 0:
@@ -108,6 +107,17 @@ func _build_ui() -> void:
 	title.add_theme_color_override("font_color", Color.GOLD)
 	add_child(title)
 
+	var collection := Button.new()
+	collection.name = "BtnOriginCollection"
+	collection.text = "源兽图鉴"
+	collection.position = Vector2(20, 4)
+	collection.size = Vector2(178, 42)
+	collection.add_theme_font_override("font", ThemeDB.fallback_font)
+	collection.add_theme_font_size_override("font_size", 19)
+	collection.add_theme_color_override("font_color", Color("88f7ce"))
+	collection.pressed.connect(_open_origin_collection)
+	add_child(collection)
+
 	# 货币
 	var cur_bar := HBoxContainer.new()
 	cur_bar.position = Vector2(1100, 12)
@@ -146,6 +156,11 @@ func _build_ui() -> void:
 
 	_build_left_panel()
 	_build_right_panel()
+
+
+func _open_origin_collection() -> void:
+	if not has_node("OriginCollection"):
+		add_child(preload("origin_codex.gd").new())
 
 
 # === 左侧面板 ===

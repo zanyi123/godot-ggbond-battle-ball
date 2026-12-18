@@ -168,6 +168,10 @@ func _on_enter_admin_mode() -> void:
 	_build_main_menu(true)
 
 
+func _on_enter_origin() -> void:
+	get_tree().change_scene_to_file("res://scenes/origin/origin.tscn")
+
+
 ## 返回模式选择界面
 func _on_back_to_mode_selection() -> void:
 	_current_mode = ""
@@ -265,6 +269,14 @@ func _build_main_menu(is_admin: bool) -> void:
 	btn_tutorial.pressed.connect(_on_open_tutorial)
 	add_child(btn_tutorial)
 	_menu_interactive_nodes.append(btn_tutorial)
+
+	if not is_admin:
+		var btn_origin := UiLayout.make_ghost_button("源地探索", 220)
+		btn_origin.name = "BtnOrigin"
+		btn_origin.position = Vector2(150, 440)
+		btn_origin.pressed.connect(_on_enter_origin)
+		add_child(btn_origin)
+		_menu_interactive_nodes.append(btn_origin)
 
 	# 奖励开关按钮（所有玩家可用）
 	var btn_reward := Button.new()

@@ -1,0 +1,76 @@
+{
+	"beasts": [
+		{
+			"id": "spirit_caomu", "key": "草木", "element": "巨木", "title": "青藤",
+			"animal": "鹿", "zone": "翠冠林", "rarity": "常见", "color": "#75f794", "chance": 0.85,
+			"description": "在巨树下低头觅食。遇袭时前蹄踏地，藤蔓沿地面追到入侵者脚下。",
+			"aggressive": false, "speed": 78, "hp": 105,
+			"skill": {
+				"id": "origin_vine", "name": "藤蔓缠绕", "source": "skill_雷火_3_ctl",
+				"description": "藤蔓在标记处破土，命中后缠住双脚 0.9 秒。",
+				"cooldown": 3.5, "windup": 1.2, "duration": 0.48, "recovery": 0.85,
+				"damage": 17, "radius": 174, "move_scale": 0.0, "status": "藤蔓缠绕", "status_time": 0.9
+			}
+		},
+		{
+			"id": "spirit_dadi", "key": "大地", "element": "艮土", "title": "厚土",
+			"animal": "龟", "zone": "赤岩台地", "rarity": "常见", "color": "#ffb676", "chance": 0.85,
+			"description": "在暖岩上缓慢踱步。受惊后将四肢缩进岩壳，用甲片的震颤反击。",
+			"aggressive": false, "speed": 29, "hp": 105,
+			"skill": {
+				"id": "origin_quake", "name": "缩壳反震", "source": "skill_大地_1",
+				"description": "蓄力缩壳时减伤 65%，随后震裂标记地面。",
+				"cooldown": 4.2, "windup": 1.4, "duration": 0.58, "recovery": 1.2,
+				"damage": 20, "radius": 230, "damage_scale": 0.35
+			}
+		},
+		{
+			"id": "spirit_bingxue", "key": "冰雪", "element": "玄冰", "title": "冰棱",
+			"animal": "狐", "zone": "镜泊冰川", "rarity": "优秀", "color": "#74edff", "chance": 0.60,
+			"description": "常沿水岸嗅探。受袭时弓背抬尾，冰晶在尾尖聚集后向外飞射。",
+			"aggressive": false, "speed": 84, "hp": 130,
+			"skill": {
+				"id": "origin_frost", "name": "霜尾冰刺", "source": "skill_冰雪_1",
+				"description": "冰刺落地后碎裂，命中后移动减速 50%，持续 2 秒。",
+				"cooldown": 3.5, "windup": 1.0, "duration": 0.52, "recovery": 0.85,
+				"damage": 21, "radius": 155, "move_scale": 0.5, "status": "冰刺减速", "status_time": 2.0
+			}
+		},
+		{
+			"id": "spirit_leihuo", "key": "雷火", "element": "雷火", "title": "火闪",
+			"animal": "狼", "zone": "雷鸣火岭", "rarity": "优秀", "color": "#ff7054", "chance": 0.60,
+			"description": "在火岭巡猎。发现入侵者便伏低蓄力，借后腿爆发力扑向猎物。",
+			"aggressive": true, "speed": 114, "hp": 130,
+			"skill": {
+				"id": "origin_pounce", "name": "雷焰扑击", "source": "skill_雷火_1",
+				"description": "跃向锁定位置，落地爆发雷焰。离开落点躲避。",
+				"cooldown": 3.1, "windup": 0.92, "duration": 0.52, "recovery": 0.76,
+				"damage": 23, "radius": 168
+			}
+		},
+		{
+			"id": "spirit_jingang", "key": "金刚", "element": "神力", "title": "铁金",
+			"animal": "犀", "zone": "鎏金峡", "rarity": "珍稀", "color": "#ffda62", "chance": 0.35,
+			"description": "守卫金矿附近的通道。警戒时以蹄刨土，压低独角后直线冲锋。",
+			"aggressive": true, "speed": 66, "hp": 155,
+			"skill": {
+				"id": "origin_charge", "name": "金角冲撞", "source": "skill_金刚_1",
+				"description": "朝锁定方向冲撞，沿途触碰造成伤害。向侧面闪避。",
+				"cooldown": 3.9, "windup": 1.3, "duration": 0.65, "recovery": 1.1,
+				"damage": 30, "radius": 106
+			}
+		},
+		{
+			"id": "spirit_menghuan", "key": "梦幻", "element": "泯灭", "title": "虚空",
+			"animal": "猫", "zone": "星蚀幽谷", "rarity": "珍稀", "color": "#d5a1ff", "chance": 0.35,
+			"description": "在断环下轻步潜行。察觉猎物时尾尖弯起，借折光短暂隐去身影。",
+			"aggressive": true, "speed": 95, "hp": 155,
+			"skill": {
+				"id": "origin_blink", "name": "折光闪袭", "source": "skill_梦幻_1",
+				"description": "化雾时免疫激光，瞬移到标记处挥爪。提前移开。",
+				"cooldown": 3.25, "windup": 0.9, "duration": 0.32, "recovery": 0.72,
+				"damage": 24, "radius": 143
+			}
+		}
+	]
+}
