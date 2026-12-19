@@ -42,6 +42,17 @@ void fragment(){
 		vec2 bark=vec2(atan(local.z,local.x)*9.0,local.y*2.2);
 		float grain=noise(bark+.45*noise(bark*.55));
 		c*=.73+grain*.62-.29*smoothstep(.69,.73,grain);
+	}else if(surface_type==4){
+		float h=local.y;
+		float u=atan(local.z,local.x+.0001);
+		float basalt=noise(world.xz*.012+world.y*.007);
+		float bend=.46*sin(11.*h+4.*u)+.62*sin(h*4.-u*5.);
+		float vein=abs(sin(5.*u+bend+.28*basalt));
+		float flow=noise(vec2(vein*4.,h*9.+TIME*.95));
+		float heat=(1.-smoothstep(.05,.24+.24*flow,vein))*smoothstep(-.94,-.34,h);
+		heat=max(heat,smoothstep(.95,.99,h)*(.6+.4*flow));
+		c=mix(vec3(.041,.023,.033)*(.5+basalt),vec3(.93,.095,.009),heat);
+		EMISSION=vec3(1.,.075+.32*flow,.008)*heat*(1.1+1.6*flow);
 	}else{
 		c*=.85+.29*local.y;
 	}

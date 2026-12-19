@@ -7,9 +7,9 @@
 			"aggressive": false, "speed": 78, "hp": 105,
 			"skill": {
 				"id": "origin_vine", "name": "藤蔓缠绕", "source": "skill_雷火_3_ctl",
-				"description": "藤蔓在标记处破土，命中后缠住双脚 0.9 秒。",
+				"description": "藤蔓追至锁定点再横扫，命中缠足 0.9 秒。斜退避开横枝。",
 				"cooldown": 3.5, "windup": 1.2, "duration": 0.48, "recovery": 0.85,
-				"damage": 17, "radius": 174, "move_scale": 0.0, "status": "藤蔓缠绕", "status_time": 0.9
+				"damage": 17, "radius": 45, "span": 180, "move_scale": 0.0, "status": "藤蔓缠绕", "status_time": 0.9
 			}
 		},
 		{
@@ -19,9 +19,9 @@
 			"aggressive": false, "speed": 29, "hp": 105,
 			"skill": {
 				"id": "origin_quake", "name": "缩壳反震", "source": "skill_大地_1",
-				"description": "蓄力缩壳时减伤 65%，随后震裂标记地面。",
+				"description": "缩壳减伤 65%，向四周震出石浪并沿锁定方向滚石。退至圈外并避开滚石。",
 				"cooldown": 4.2, "windup": 1.4, "duration": 0.58, "recovery": 1.2,
-				"damage": 20, "radius": 230, "damage_scale": 0.35
+				"damage": 20, "radius": 34, "damage_scale": 0.35
 			}
 		},
 		{
@@ -31,9 +31,9 @@
 			"aggressive": false, "speed": 84, "hp": 130,
 			"skill": {
 				"id": "origin_frost", "name": "霜尾冰刺", "source": "skill_冰雪_1",
-				"description": "冰刺落地后碎裂，命中后移动减速 50%，持续 2 秒。",
-				"cooldown": 3.5, "windup": 1.0, "duration": 0.52, "recovery": 0.85,
-				"damage": 21, "radius": 155, "move_scale": 0.5, "status": "冰刺减速", "status_time": 2.0
+				"description": "扇形齐射五枚冰刺，命中减速 50% 持续 2 秒。穿过弹道间隙躲避。",
+				"cooldown": 3.5, "windup": 1.0, "duration": 0.62, "recovery": 0.85,
+				"damage": 21, "radius": 29, "spread": 15, "move_scale": 0.5, "status": "冰刺减速", "status_time": 2.0
 			}
 		},
 		{
@@ -43,9 +43,9 @@
 			"aggressive": true, "speed": 114, "hp": 130,
 			"skill": {
 				"id": "origin_pounce", "name": "雷焰扑击", "source": "skill_雷火_1",
-				"description": "跃向锁定位置，落地爆发雷焰。离开落点躲避。",
-				"cooldown": 3.1, "windup": 0.92, "duration": 0.52, "recovery": 0.76,
-				"damage": 23, "radius": 168
+				"description": "扑击留下短暂火径，两侧接连射出火球。向外侧闪避。",
+				"cooldown": 3.1, "windup": 0.92, "duration": 0.72, "recovery": 0.76,
+				"damage": 23, "radius": 62
 			}
 		},
 		{
@@ -55,7 +55,8 @@
 			"aggressive": true, "speed": 66, "hp": 155,
 			"skill": {
 				"id": "origin_charge", "name": "金角冲撞", "source": "skill_金刚_1",
-				"description": "朝锁定方向冲撞，沿途触碰造成伤害。向侧面闪避。",
+				"description": "蓄力时正面减伤 55%，冲锋沿途造成伤害。侧闪后绕背还击。",
+				"damage_scale": 0.45,
 				"cooldown": 3.9, "windup": 1.3, "duration": 0.65, "recovery": 1.1,
 				"damage": 30, "radius": 106
 			}
@@ -67,9 +68,9 @@
 			"aggressive": true, "speed": 95, "hp": 155,
 			"skill": {
 				"id": "origin_blink", "name": "折光闪袭", "source": "skill_梦幻_1",
-				"description": "化雾时免疫激光，瞬移到标记处挥爪。提前移开。",
-				"cooldown": 3.25, "windup": 0.9, "duration": 0.32, "recovery": 0.72,
-				"damage": 24, "radius": 143
+				"description": "牵引后闪现，四枚虚空弹向中心合拢。化雾时免疫激光，斜向逃离。",
+				"cooldown": 3.25, "windup": 0.9, "duration": 0.62, "recovery": 0.72,
+				"damage": 24, "radius": 40, "pull_range": 225, "pull_speed": 86
 			}
 		}
 	]

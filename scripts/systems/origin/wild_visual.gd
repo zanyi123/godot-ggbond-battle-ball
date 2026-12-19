@@ -1,5 +1,7 @@
 extends Node3D
-## 只读野外判定。警戒圈和铁金的冲撞路径均来自锁定后的落点及实际判定半径。
+## 用野外判定的锁定轨迹绘制预警。离线演示也走相同的轨迹生成器。
+const Rules = preload("range.gd")
+var lanes: Array[Dictionary] = []
 const F = preload("forms.gd")
 const Beast = preload("beasts.gd")
 var warning := MeshInstance3D.new()
@@ -47,25 +49,34 @@ func at(land, p: Vector2, dy:=0.0) -> Vector3:
 	return Vector3(p.x,maxf(4.0,land.level(p))+dy,p.y)
 
 func _circle_mesh(s: Dictionary, land):
-	var r: float = s.skill.radius
+	lanes = s.lanes if s.has("lanes") else Rules.attack_lanes(s)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for lane in lanes:
+		var wave: bool = lane.kind=="wave"
+		var radius: float = lane.radius
+		if wave:
+			radius += lane.a.distance_to(lane.b)
+		_band(st,land,lane.a,lane.a if wave else lane.b,radius,s.color)
+	warning.mesh = st.commit()
+
+func _band(st: SurfaceTool,land,start: Vector2,end: Vector2,r: float,color: Color):
 	var stroke := clampf(r*0.071,5,12)
-	var long_path: bool = s.key=="金刚"
-	var forward: Vector2 = s.aim-s.start
+	var long_path := start!=end
+	var forward := end-start
 	var angle := forward.angle()-PI*0.5
 	var centers: Array[Vector2] = []
 	var normals: Array[Vector2] = []
 	# 冲撞的判定为沿线扫过的圆盘并集，画近、远两半圆及两条直边。
 	for cap in 2:
-		var c: Vector2 = s.start if long_path and cap==1 else s.aim
+		var c := start if cap==1 else end
 		for i in 33:
 			centers.append(c)
 			normals.append(Vector2.from_angle(angle+PI*cap+PI*i/32.0))
 		if long_path:
 			for k in range(1,17):
-				centers.append(c.lerp(s.start if cap==0 else s.aim,k/17.0))
+				centers.append(c.lerp(start if cap==0 else end,k/17.0))
 				normals.append(normals.back())
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var bands := [0.0,r*0.5,r-stroke*1.36,r-stroke,r-stroke*0.36,r]
 	# 同一采样点由邻接三角形复用，警告出现的首帧只取地形高度一次。
 	var points := PackedVector3Array()
@@ -77,7 +88,7 @@ func _circle_mesh(s: Dictionary, land):
 		if not long_path and i%33==32:
 			continue
 		for j in range(1,bands.size()):
-			var tint: Color = s.color
+			var tint := color
 			match j:
 				1: tint = Color("e1382826")
 				2: tint = Color("ef3d333c")
@@ -88,7 +99,6 @@ func _circle_mesh(s: Dictionary, land):
 				var idx: int = (i+(n&1))%centers.size()
 				st.set_color(tint)
 				st.add_vertex(points[idx*bands.size()+j-1+(n>>1)])
-	warning.mesh = st.commit()
 
 func _piece(shape: String, c: Color, glow:=0.0) -> MeshInstance3D:
 	if used==pieces.size():
@@ -121,6 +131,12 @@ func _draw_skill(s: Dictionary, pet: Beast, land, time: float):
 	var a := pet.contact_point()
 	var b := at(land,s.aim,8.0)
 	if s.phase!="recover":
+		if s.key=="梦幻":
+			var pull: float = s.skill.get("pull_range",225.0)
+			for i in 16:
+				var radial := Vector2.from_angle(i*TAU/16+time*0.65)
+				var dist := pull*(1-fmod(time*1.4+i*0.25,1.0))
+				segment(at(land,s.aim+radial*dist,12),at(land,s.aim+radial*(dist*0.75),20),3.8,c,"tip",0.8)
 		warning.visible = true
 		if marker_id!=s.id or s.aim!=marker_end or s.start!=marker_start or marker_radius!=r:
 			marker_id = s.id
@@ -134,36 +150,20 @@ func _draw_skill(s: Dictionary, pet: Beast, land, time: float):
 			var t := i*TAU/7.0+time*2.5
 			var offset := Vector3(cos(t),0.45*sin(t*2.0),sin(t))*(104-u*49)
 			segment(a+offset,a+offset*0.84,1.6+u*1.8,c,"gem",0.75)
-		# 内侧四个箭头同时靠拢，提示判定即将到来。
-		for i in 4:
-			var dir := Vector2.from_angle(i*TAU/4)
-			var tip: Vector2 = s.aim+dir*r*(0.95-u*0.65)
+		for lane in lanes:
+			var dir: Vector2 = lane.a.direction_to(lane.b)
+			var tip: Vector2 = lane.a.lerp(lane.b,0.25+0.65*u)
 			for side in [-1,1]:
-				segment(at(land,tip+dir.rotated(side*0.55)*13,7.0),at(land,tip,7.0),2.1,Color("fff4b7"))
+				segment(at(land,tip-dir.rotated(side*0.55)*23,7.0),at(land,tip,7.0),3.1,Color("fff4b7"))
+		if s.key=="金刚":
+			var front := Vector2(sin(s.facing),cos(s.facing))
+			for i in range(-6,7):
+				var q := at(land,s.start+front.rotated(i*PI/18)*96,12)
+				segment(q,q+Vector3.UP*(37+u*40),5,c,"gem",0.65)
 	elif s.phase=="attack":
+		for lane in lanes:
+			_draw_lane(lane,u,land,c,time)
 		match s.key:
-			"草木","大地","冰雪":
-				var src := pet.tail.to_global(Vector3(0,50,-56))
-				for i in 11:
-					var f := u*(i+1)/11.0
-					var g := u*i/11.0
-					var before := src.lerp(b,g)
-					var after := src.lerp(b,f)
-					if s.key=="草木":
-						var dir: Vector2 = (s.aim-s.start).normalized().orthogonal()
-						before = at(land,s.start.lerp(s.aim,g)+dir*15*sin(g*17),11)
-						after = at(land,s.start.lerp(s.aim,f)+dir*15*sin(f*17),11)
-						segment(before,after,4.5,Color("45ad3b"))
-						segment(after,after+Vector3(12*sin(4*i),14,11*cos(i)),6.0,c,"tip")
-					elif s.key=="大地":
-						var p: Vector2 = s.start.lerp(s.aim,f)
-						var h := at(land,p)
-						segment(h,h+Vector3(8*sin(i),9+i*3,8*cos(i)),6+i*0.63,c,"stone",0.0)
-					elif i>6:
-						before.y += 80*sin(g*PI)
-						after.y += 80*sin(f*PI)
-						segment(before,after,2.0+i*0.38,c,"gem",0.83)
-						segment(before+Vector3.UP*3,after+Vector3.UP*3,1.8,Color.WHITE,"gem",0.87)
 			"雷火":
 				var src := at(land,s.start,45.0)
 				for i in 12:
@@ -186,6 +186,48 @@ func _draw_skill(s: Dictionary, pet: Beast, land, time: float):
 					segment(p,p+Vector3(9,26,2),5,Color("6839a5"),"gem",0.42)
 	else:
 		_impact(s,land,b,u,c,r)
+
+func _draw_lane(lane: Dictionary,u: float,land,c: Color,time: float):
+	if u<lane.t0 or (u>lane.t1 and lane.kind!="trail"):
+		return
+	var t := Rules.lane_progress(lane,u)
+	var a: Vector2 = lane.a
+	var end: Vector2 = lane.b
+	var tip := a.lerp(end,t)
+	var head := at(land,tip,40)
+	var dir := a.direction_to(end)
+	var forward := Vector3(dir.x,0,dir.y)
+	match lane.kind:
+		"vine","sweep":
+			var prev := at(land,a,9)
+			for i in range(1,13):
+				var v := i/12.0
+				var next := at(land,a.lerp(tip,v)+dir.orthogonal()*sin(v*TAU*2)*13,9+v*17)
+				segment(prev,next,5+v*4,Color("388b39"))
+				segment(next,next+Vector3(13*sin(i),20,12*cos(i)),7,c,"tip")
+				prev = next
+		"wave":
+			var dist := tip.distance_to(a)
+			var prev := at(land,a+Vector2.RIGHT*dist,7)
+			for i in range(1,41):
+				var p := at(land,a+Vector2.from_angle(i*TAU/40)*dist,7)
+				segment(prev,p,6,c)
+				segment(p,p+Vector3.UP*(23+12*sin(i*3.4)),13,Color("b77342"),"stone",0.0)
+				prev = p
+		"boulder":
+			var roll := (forward*cos(t*TAU*2)+Vector3.UP*sin(t*TAU*2))*36
+			segment(head-roll,head+roll,35,Color("ad6541"),"stone",0.0)
+		"ice":
+			segment(head-forward*69,head+forward*18,13,c,"gem",0.85)
+			segment(head-forward*34+Vector3.UP*7,head+forward*17,5,Color.WHITE,"tip",0.95)
+		"trail":
+			for i in 15:
+				var p := at(land,a.lerp(tip,i/14.0),7)
+				segment(p,p+Vector3(8,37+15*sin(time*20+i),3),18,Color("ff5319"),"tip",0.83)
+		"fire","void":
+			var glow := Color("ffe87f") if lane.kind=="fire" else Color("7035cf")
+			segment(head-forward*60,head+forward*14,18,c,"gem",0.85)
+			segment(head-Vector3.UP*15,head+Vector3.UP*15,15,glow,"stone",0.62)
 
 func _impact(s: Dictionary,land,b: Vector3,u: float,c: Color,r: float):
 	if u>0.82:

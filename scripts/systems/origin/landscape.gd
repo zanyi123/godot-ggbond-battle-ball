@@ -1,6 +1,8 @@
 extends Node3D
 const F = preload("forms.gd")
 const Field = preload("range.gd")
+const WATER_Y := 4.0
+var habitats := preload("habitat.gd").new()
 var rules: Field
 var rng := RandomNumberGenerator.new()
 var noise := FastNoiseLite.new()
@@ -22,7 +24,11 @@ func build(field: Field):
 	bridges()
 	forest()
 	landmarks()
+	habitats.build(self)
 	flush()
+
+func surface(p: Vector2) -> String:
+	return habitats.surface(p)
 
 func lighting():
 	var world := WorldEnvironment.new()
@@ -124,12 +130,12 @@ func terrain():
 	st.generate_normals()
 	var mesh := MeshInstance3D.new()
 	mesh.mesh = st.commit()
-	mesh.material_override = surface(0)
+	mesh.material_override = _material(0)
 	add_child(mesh)
 	var water := MeshInstance3D.new()
 	water.mesh = PlaneMesh.new()
 	water.mesh.size = Vector2(12500,34000)
-	water.position.y = 4
+	water.position.y = WATER_Y
 	var shader := ShaderMaterial.new()
 	shader.shader = preload("water.gdshader")
 	water.material_override = shader
@@ -153,14 +159,14 @@ func put(shape: String, p: Vector3, size: Vector3, color: Color, rot:=Vector3.ZE
 		bins[key] = [shape,tile,detail,[]]
 	bins[key][3].append([Transform3D(Basis.from_euler(rot).scaled_local(size),p),color])
 
-func surface(kind: int) -> ShaderMaterial:
+func _material(kind: int) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("wilds.gdshader")
 	mat.set_shader_parameter("surface_type",kind)
 	return mat
 
 func flush():
-	var materials := [surface(0),surface(1),surface(2),surface(3)]
+	var materials := [_material(0),_material(1),_material(2),_material(3)]
 	for group in bins.values():
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -258,25 +264,63 @@ func forest():
 				put("leaf",base+off+Vector3.UP*(29+6*sin(j*3.5))*size,Vector3(8,5,8)*size,Color(["fff1a8","fffddd","ff9667","eccaff"][i%4]),Vector3.ZERO,true)
 
 func outcrop(base: Vector3, size: float, key: String):
-	var stone := Color("a06745")
-	var gem := Color("e38a42")
-	match key:
-		"冰雪":
-			stone = Color("85c7ec")
-			gem = Color("bcffff")
-		"梦幻":
-			stone = Color("473767")
-			gem = Color("d75fee")
-		"雷火":
-			stone = Color("502f3d")
-			gem = Color("ff5521")
-		"金刚":
-			stone = Color("74645c")
-			gem = Color("ffcc38")
-	put("stone",base,Vector3(180,156,166)*size,stone,Vector3(0.27,0.43,0.36))
+	# 保持每组四次随机采样，避免后续树木与通行碰撞整体漂移。
+	var h := PackedFloat32Array()
 	for i in 4:
-		var h := rng.randf_range(97,298)
-		put("gem",base+Vector3((i-2)*48,h*0.67,0)*size,Vector3(65,h,67)*size,gem.lerp(stone,i*0.18),Vector3(sin(i)*0.23,0,0.45-0.23*i))
+		h.append(rng.randf_range(97,298))
+	var spin := h[0]*0.12
+	match key:
+		"大地":
+			# 软硬相间的砂岩层，顶部形成风蚀悬檐。
+			var y := -55.0
+			for j in 4:
+				var thick := h[j]*0.23
+				var r := 154.0+24.0*cos(j*2.0+spin)
+				var tint := Color(["8d4530","c06c42","d89357","f7c87a"][j])
+				put("tube",base+Vector3(16*sin(spin*j),y+thick,0)*size,Vector3(r,thick+1,r*.91)*size,tint,Vector3(0,spin,0))
+				y += thick*2
+		"雷火":
+			# 放射状柱状玄武岩与内层熔隙。
+			put("tube",base+Vector3.UP*28*size,Vector3(152,79,152)*size,Color("372431"))
+			for j in 4:
+				var a := spin+j*PI*.5
+				var foot := base+Vector3(cos(a)*87,0,sin(a)*87)*size
+				var r := Vector3(76,1,76)*size
+				put("tube",foot+Vector3.UP*h[j]*.5*size,Vector3(r.x,h[j]*.54*size,r.z),Color("492e37"),Vector3(0,a,0))
+				put("tube",foot+Vector3.UP*h[j]*1.04*size,Vector3(r.x*.76,4*size,r.z*.76),Color("ff6024"))
+		"冰雪":
+			# 冰川断面：倾斜蓝冰板、积雪层，间隔插入冷杉。
+			put("stone",base,Vector3(174,109,174)*size,Color("b5e4ee"))
+			if h[0]<163:
+				put("tube",base+Vector3.UP*110*size,Vector3(24,124,24)*size,Color("514659"))
+				for j in 3:
+					var r := 162-j*36
+					var at := base+Vector3.UP*(185+j*112)*size
+					put("tip",at,Vector3(r,127,r)*size,Color("24627a"))
+					put("tip",at+Vector3.UP*37*size,Vector3(r*.87,107,r*.87)*size,Color("edfaff"))
+			else:
+				for j in 3:
+					var y := h[j]*.86
+					var at := base+Vector3((j-1)*91,y-47,0).rotated(Vector3.UP,spin)*size
+					var rot := Vector3(.09,spin,.13*(1-j))
+					put("box",at,Vector3(47,y,108)*size,Color("55acd6").lightened(.13*j),rot)
+					put("box",at+Basis.from_euler(rot)*Vector3.UP*y*size,Vector3(49,16,111)*size,Color("f4ffff"),rot)
+		"金刚":
+			# 错位的矿床与悬空磁极。
+			put("tube",base,Vector3(163,119,163)*size,Color("424355"))
+			for j in 3:
+				var rot := Vector3(.09,spin+j*.36,.05)
+				put("box",base+Vector3.UP*(128+j*48)*size,Vector3(124,22,112)*size,Color("735945"),rot)
+				put("box",base+Vector3.UP*(150+j*48)*size,Vector3(121,5,107)*size,Color("ffce55"),rot)
+			put("box",base+Vector3.UP*(360+h[1]*.3)*size,Vector3.ONE*65*size,Color("ffd373"),Vector3(.78,spin,.62))
+		"梦幻":
+			put("stone",base,Vector3(171,134,170)*size,Color("362859"))
+			var island := base+Vector3.UP*(445+h[2])*size
+			put("tip",island,Vector3(188,133,158)*size,Color("49316a"),Vector3(PI,spin,0))
+			put("stone",island+Vector3.UP*130*size,Vector3(190,38,159)*size,Color("c279df"))
+			for j in 4:
+				var a := spin+j*PI*.5
+				put("box",island+Vector3(cos(a)*200,h[j]-160,sin(a)*200)*size,Vector3.ONE*23*size,Color("8fe6fe"),Vector3(.6,a,.8))
 	rules.block(Vector2(base.x,base.z),size*167+15)
 
 func landmarks():
@@ -286,7 +330,20 @@ func landmarks():
 		if s.key=="草木":
 			for side in [-1,1]:
 				var pt := p+Vector2(side*870,-910)
-				tree(Vector3(pt.x,height(pt),pt.y),2.3,"草木")
+				var trunk := Vector3(pt.x,height(pt),pt.y)
+				tree(trunk,2.3,"草木")
+				# 层叠的树耳与从枝梢垂下的花藤，根部不额外占道。
+				for j in 9:
+					var a := j*2.4+pt.x
+					var dir := Vector3(cos(a),0,sin(a))
+					var shelf := trunk+dir*114+Vector3.UP*(154+j*50)
+					put("stone",shelf,Vector3(57,14,47),Color("ffcb8e"))
+					put("stone",shelf+Vector3.UP*7,Vector3(54,13,45),Color("ca5933"))
+					var vine := trunk+dir*321+Vector3.UP*745
+					put("tube",vine,Vector3(4,312,4),Color("38713e"))
+					for k in 6:
+						var sign_x := 1 if k%2==0 else -1
+						put("leaf",vine+Vector3(sign_x*17,k*73-307,0),Vector3(15,42,11),Color("86cc39"),Vector3(0,0,.55*sign_x),true)
 			for j in 45:
 				var a := j*2.4
 				var at := p+Vector2.from_angle(a)*rng.randf_range(320,750)
@@ -300,15 +357,24 @@ func landmarks():
 					var angle := TAU*i/5.0
 					put("leaf",base+Vector3(14*cos(angle),39,14*sin(angle)),Vector3(11,6,10),Color("fff9df") if j%2==0 else Color("ff9182"),Vector3(0,angle,0.3),true)
 		elif s.key=="冰雪":
-			# 冰塔与湖面浮冰
+			# 冰塔退至岸上，水中只留与波面齐平的碎冰，不阻塞游泳路线。
 			for j in 13:
 				var z: float = p.y+sin(j*4.1)*900-600
 				var x := rules.river(z)+rules.width(z)*sin(2.26*j)*0.74
 				var h := rng.randf_range(190,640) if j%3==0 else 24.0
-				put("stone",Vector3(x,6,z),Vector3(174,35,128),Color("eeffff"))
-				put("gem",Vector3(x,h*0.51,z),Vector3(117,h,112),Color("68c4eb"),Vector3(0.1,j,0.13))
+				put("tube",Vector3(x,WATER_Y,z),Vector3(38+j*3,2,39),Color("c6f7ff"),Vector3(0,j,0))
 				if j%3==0:
-					put("gem",Vector3(x+55,h*0.8,z),Vector3(54,h*0.76,61),Color("cbfaff"),Vector3(0.1,j,0.13))
+					var side := signf(p.x-rules.river(p.y))
+					var cliff := Vector2(rules.river(z)+side*(rules.width(z)+360),z)
+					if cliff.distance_to(p)<1010 or path(cliff)<300 or rules.edge(cliff)<500:
+						continue
+					var base := Vector3(cliff.x,floor_at(cliff),cliff.y)
+					for k in 4:
+						var y := h*(.45+.12*sin(k*2.+j))
+						var at := base+Vector3(29*cos(k),y-91,(k-1.5)*87)
+						put("box",at,Vector3(97,y,46),Color("49b2df").lightened(k*.14))
+						put("box",at+Vector3.UP*y,Vector3(99,22,48),Color("ecffff"))
+					rules.block(cliff,183)
 		elif s.key=="梦幻":
 			# 高悬的断环与漂浮晶片
 			var center := Vector3(p.x,height(p)+770,p.y-1160)
@@ -321,17 +387,40 @@ func landmarks():
 		elif s.key=="雷火":
 			var pt := p-Vector2(0,1660)
 			var top := Vector3(pt.x,height(pt)+1240,pt.y)
-			put("taper",top-Vector3.UP*750,Vector3(930,735,810),Color("432838"))
-			put("taper",top-Vector3.UP*65,Vector3(572,80,541),Color("ff6b16"))
+			# 火山熔流沿山体弯曲，山口留出发光盆地。山脚可走区域使用实际灼伤地表。
+			var cone := MeshInstance3D.new()
+			cone.mesh = F.mesh("taper")
+			cone.position = top-Vector3.UP*750
+			cone.scale = Vector3(930,735,810)
+			cone.material_override = _material(4)
+			add_child(cone)
+			batches.append([cone,pt,12200])
 			for j in 14:
 				var a := j*TAU/14
-				put("gem",top+Vector3(370*cos(a),0,370*sin(a)),Vector3(91,rng.randf_range(200,580),92),Color("ff9b19"),Vector3(0,-a,-0.41))
+				var rim := top+Vector3(495*cos(a),12,434*sin(a))
+				put("stone",rim,Vector3(105,rng.randf_range(64,168),112),Color("562e34"),Vector3(0,-a,-0.21))
 			for j in 10:
 				var foot := pt+Vector2.from_angle(j*TAU/10)*580
 				rules.block(foot,385)
+		elif s.key=="金刚":
+			# 两极之间悬浮一组轨道，内侧保留完整战斗净空。
+			var center := Vector3(p.x,height(p)+814,p.y-1200)
+			for side in [-1,1]:
+				var pt := p+Vector2(620*side,-1200)
+				var base := Vector3(pt.x,height(pt),pt.y)
+				put("tube",base,Vector3(299,204,299),Color("554651"))
+				for k in 5:
+					var pos := base+Vector3.UP*(253+124*k)
+					put("box",pos,Vector3(186,49,178),Color("434256"),Vector3(0,k*.27,0))
+					put("tube",pos+Vector3.UP*62,Vector3(177,13,177),Color("ffc74b"))
+				rules.block(pt,323)
+			for k in 3:
+				var radius := 275+94*k
+				put("ring",center,Vector3(radius,94,radius),Color("ffcb53") if k!=1 else Color("6de6fc"),Vector3(.48+k*.55,k*.74,.2))
+			put("box",center,Vector3.ONE*108,Color("ffea93"),Vector3(.79,.3,.64))
 		else:
-			var col := Color("a7623b") if s.key=="大地" else Color("645050")
-			var cap := Color("e5975d") if s.key=="大地" else Color("ffcf52")
+			var col := Color("a7623b")
+			var cap := Color("e5975d")
 			for side in [-1,1]:
 				var pt := p+Vector2(620*side,-1200)
 				var high := height(pt)

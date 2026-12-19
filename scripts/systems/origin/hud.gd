@@ -148,6 +148,14 @@ func _draw():
 	label(Vector2(68,81),"源地   /   "+area,26)
 	label(Vector2(68,113),"已捕捉   %02d  /  %02d" % [field.records.size(),field.sites.size()],18,MINT)
 	draw_radar()
+	label(Vector2(55,163),"中键换视角   /   "+game.view.LABELS[game.view.mode],17,MILK)
+	if game.view.mode==2:
+		for v in [Vector2.UP,Vector2.RIGHT,Vector2.DOWN,Vector2.LEFT]:
+			draw_line(Vector2(720,450)+v*5,Vector2(720,450)+v*12,MINT if field.firing else MILK,2,true)
+	if not game.travel.kind.is_empty():
+		var danger: bool = game.travel.DPS.has(game.travel.kind)
+		plate(Vector2(44,678),250,48)
+		label(Vector2(65,710),game.travel.HINT[game.travel.kind],20,Color("ff9966") if danger else MINT)
 	plate(Vector2(44,739),330,86)
 	var user_id: int = game.hero.number
 	var title: String = game.hero.NAMES[user_id-1]
@@ -162,7 +170,8 @@ func _draw():
 		var text: String = target.skill.name+"   /   "
 		match target.phase:
 			"windup":
-				text += "蓄力 %.1f 秒  ·  离开标记" % ((1-field.charge)*target.skill.windup)
+				var hint: String = {"草木":"避开藤鞭","大地":"避震与滚石","冰雪":"穿过冰刺间隙","雷火":"避开火径","金刚":"绕到侧翼","梦幻":"远离裂隙"}.get(target.key,"离开标记")
+				text += "%.1f 秒  ·  %s" % [(1-field.charge)*target.skill.windup,hint]
 			"attack":
 				text += "释放中"
 			"recover":

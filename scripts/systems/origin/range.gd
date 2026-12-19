@@ -5,6 +5,7 @@ const EXTENT := Vector2(18000, 15000)
 const BRIDGES := [-4000.0, 4200.0, 11400.0]
 const TERRITORY := 1000.0
 const REACH := 735.0
+const STANDOFF := {"草木":330.0,"大地":170.0,"冰雪":495.0,"雷火":210.0,"金刚":370.0,"梦幻":285.0}
 ## 序号写入存档，只可追加。名称、颜色和技能由元灵系统提供。
 const PLACES := {
 	"草木": [Vector2(-5400,4600),Vector2(-10800,8400),Vector2(-15600,4300),Vector2(-9600,400),Vector2(-3800,11000),Vector2(-14000,12500)],
@@ -135,7 +136,11 @@ func block(p: Vector2, radius: float):
 	obstacles[k].append(Vector3(p.x, p.y, radius))
 
 func walkable(p: Vector2) -> bool:
-	if edge(p) < 90 or (bank(p) < 15 and not bridge(p)):
+	return (bank(p) >= 15 or bridge(p)) and traversable(p)
+
+## 球员可下水。陆生源兽仍走 walkable，共享地图边界与实物阻挡。
+func traversable(p: Vector2) -> bool:
+	if edge(p) < 90:
 		return false
 	var k := cell(p)
 	for x in range(-1,2):
@@ -146,12 +151,18 @@ func walkable(p: Vector2) -> bool:
 	return true
 
 func move(p: Vector2, offset: Vector2) -> Vector2:
+	return _slide(p,offset,walkable)
+
+func move_player(p: Vector2, offset: Vector2) -> Vector2:
+	return _slide(p,offset,traversable)
+
+func _slide(p: Vector2, offset: Vector2, allowed: Callable) -> Vector2:
 	var steps := maxi(1, ceili(offset.length()/22))
 	for i in steps:
 		var next := p + offset/steps
-		if walkable(Vector2(next.x,p.y)):
+		if allowed.call(Vector2(next.x,p.y)):
 			p.x = next.x
-		if walkable(Vector2(p.x,next.y)):
+		if allowed.call(Vector2(p.x,next.y)):
 			p.y = next.y
 	return p
 
@@ -250,8 +261,74 @@ func _windup(s: Dictionary, p: Vector2):
 		var contact: Vector2 = s.aim-s.start
 		s.landing = s.aim-contact.limit_length(75.0)
 		if not walkable(s.landing):
-			s.landing = s.aim
+			s.landing = s.start
+	s.lanes = attack_lanes(s)
+	s.swept = 0.0
 	_begin(s,"windup",s.skill.windup)
+
+func pull_velocity(p: Vector2) -> Vector2:
+	if target.is_empty() or target.key!="梦幻" or target.phase not in ["windup","attack"]:
+		return Vector2.ZERO
+	var delta: Vector2 = target.aim-p
+	if delta.length()>=target.skill.pull_range:
+		return Vector2.ZERO
+	return (delta*3.0).limit_length(target.skill.pull_speed)
+
+## 每条攻击轨迹只在锁定时生成一次。判定与预警共享端点、半径、时间窗。
+static func _lane(a: Vector2,b: Vector2,r: float,kind: String,t0:=0.0,t1:=1.0) -> Dictionary:
+	return {"a":a,"b":b,"radius":r,"kind":kind,"t0":t0,"t1":t1}
+
+static func attack_lanes(s: Dictionary) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var a: Vector2 = s.start
+	var b: Vector2 = s.aim
+	var d := a.direction_to(b) if a!=b else Vector2.DOWN
+	var side := d.orthogonal()
+	var r: float = s.skill.radius
+	match s.key:
+		"草木":
+			var span: Vector2 = side*s.skill.get("span",180.0)
+			# 主藤越过锁定点一小步，直线后退仍可能被缠住；横扫留在原锁定点。
+			result.append(_lane(a,b+d*96,r,"vine",0,0.62))
+			result.append(_lane(b-span,b+span,r,"sweep",0.52,1))
+		"大地":
+			result.append(_lane(a,b+d*56,r,"wave",0,0.83))
+			result.append(_lane(a,b,r*1.4,"boulder",0.26,1))
+		"冰雪":
+			for i in range(-2,3):
+				var angle := deg_to_rad(float(s.skill.get("spread",15.0))*i)
+				result.append(_lane(a,a+d.rotated(angle)*maxf(300,a.distance_to(b)+80),r,"ice"))
+		"雷火":
+			result.append(_lane(a,b,r,"trail",0,0.60))
+			for i in [-1,1]:
+				var delay := 0.12 if i==-1 else 0.35
+				result.append(_lane(a,b+side*minf(135,a.distance_to(b)*0.36)*i,r*0.62,"fire",delay,delay+0.65))
+		"金刚":
+			result.append(_lane(a,b,r,"charge"))
+		"梦幻":
+			for i in 4:
+				var dir := Vector2.from_angle(i*PI*0.5)
+				result.append(_lane(b+dir*s.skill.get("pull_range",225.0),b,r,"void",0.15,1))
+	return result
+
+static func lane_progress(lane: Dictionary,u: float) -> float:
+	return clampf((u-lane.t0)/(lane.t1-lane.t0),0,1)
+
+static func lane_hits(lane: Dictionary,p: Vector2,prev: float,u: float) -> bool:
+	if u<lane.t0 or (prev>=lane.t1 and lane.kind!="trail"):
+		return false
+	var a: Vector2 = lane.a
+	var b: Vector2 = lane.b
+	var lo := lane_progress(lane,prev)
+	var hi := lane_progress(lane,u)
+	if lane.kind=="wave":
+		var dist := a.distance_to(p)
+		var reach := a.distance_to(b)
+		return dist>=reach*lo-lane.radius and dist<=reach*hi+lane.radius
+	var start := a if lane.kind=="trail" else a.lerp(b,lo)
+	var end := a.lerp(b,hi)
+	var nearest := start if start==end else Geometry2D.get_closest_point_to_segment(p,start,end)
+	return p.distance_to(nearest)<=lane.radius
 
 func _strike(s: Dictionary):
 	s.hit = true
@@ -266,20 +343,19 @@ func _strike(s: Dictionary):
 func _attack(s: Dictionary, p: Vector2):
 	match s.key:
 		"雷火":
-			s.pos = s.start.lerp(s.landing,s.progress)
+			s.pos = s.start.lerp(s.landing,lane_progress(s.lanes[0],s.progress))
 		"梦幻":
 			if s.progress>=0.5:
 				s.pos = s.landing
 		"金刚":
-			# 对每帧扫过的线段测距，防止低帧率下穿过玩家却漏判。
-			var prev: Vector2 = s.pos
 			s.pos = s.start.lerp(s.aim,s.progress)
-			var closest := Geometry2D.get_closest_point_to_segment(p,prev,s.pos)
-			if not s.hit and p.distance_to(closest)<=s.skill.radius:
+	if not s.hit:
+		for lane in s.lanes:
+			if lane_hits(lane,p,s.swept,s.progress):
 				_strike(s)
+				break
+	s.swept = s.progress
 	if s.progress >= 1.0:
-		if not s.hit and p.distance_to(s.aim)<=s.skill.radius:
-			_strike(s)
 		_begin(s,"recover",s.skill.recovery)
 
 func _combat(dt: float, p: Vector2):
@@ -302,7 +378,8 @@ func _combat(dt: float, p: Vector2):
 			var diff: Vector2 = p-s.pos
 			var toward := diff.normalized() if diff.length()>0.1 else Vector2.DOWN
 			s.facing = lerp_angle(s.facing,atan2(toward.x,toward.y),minf(1,dt*8))
-			var step: Vector2 = toward*clampf(diff.length()-275.0,-s.speed*dt,s.speed*dt)
+			var spacing: float = STANDOFF.get(s.key,275.0)
+			var step: Vector2 = toward*clampf(diff.length()-spacing,-s.speed*dt,s.speed*dt)
 			s.pos = move(s.pos,step)
 			if s.progress>=1.0 and diff.length()<=REACH:
 				_windup(s,p)
@@ -332,7 +409,9 @@ func tick(dt: float, p: Vector2, shoot: bool):
 	if firing:
 		var scale := 1.0
 		if target.phase=="windup":
-			scale = target.skill.get("damage_scale",1.0)
+			var front := Vector2(sin(target.facing),cos(target.facing))
+			if target.key!="金刚" or front.dot(target.pos.direction_to(p))>0.5:
+				scale = target.skill.get("damage_scale",1.0)
 		elif target.phase=="attack" and target.key=="梦幻":
 			scale = 0.0
 		target.hp = maxf(0,target.hp-dt*LASER_DPS*scale)

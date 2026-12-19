@@ -17,6 +17,20 @@ var travel := 0.0
 var action := ""
 var fall := 0.0
 var relative_yaw := 0.0
+## 外部传入水陆混合权重，满值时水面在根节点以上身高的 70%。
+var swim: float = 0.0
+# 地面在角色局部 X、Z 轴上的高差斜率。预览模型与平台上默认水平。
+var slope := Vector2.ZERO
+var stroke := 0.0
+var water := 0.0
+var body_pitch := 0.0
+var landing := 0.0
+var last_action := ""
+var gait_yaw := 0.0
+var landing_strength := 0.0
+var lean := 0.0
+# 宽袖、披风与裙摆需更大的侧向净空，按五人静置臂展分别补偿。
+const ARM_SPACE := [0.13,0.15,0.16,0.31,0.24]
 var tilt := 0.0
 var grip := Vector3.ZERO
 var indices := {}
@@ -71,44 +85,65 @@ func _y(a: float) -> Quaternion:
 
 func pose(dt: float, velocity: float, aiming: bool, tint: Color):
 	clock += dt
-	speed = lerpf(speed,minf(velocity,1.0),1-exp(-dt*12))
-	focus = lerpf(focus,float(aiming),1-exp(-dt*15))
+	if last_action!="" and action=="":
+		landing = 1.0
+		landing_strength = 1.0 if last_action=="drop" else 0.58
+	last_action = action
+	landing = maxf(0.0,landing-dt*3.8)
+	var absorb := sin(landing*PI)*landing*landing_strength
+	var slump := smoothstep(0,0.94,fall)
+	water = clampf(swim,0,1)*(1-slump) if action.is_empty() else 0.0
+	var last_speed := speed
+	speed = lerpf(speed,clampf(velocity,0,1),1-exp(-dt*13))
+	lean = lerpf(lean,clampf((speed-last_speed)/maxf(dt,0.001),-3,3),1-exp(-dt*8))
+	focus = lerpf(focus,float(aiming and action.is_empty()),1-exp(-dt*15))
+	gait_yaw = lerp_angle(gait_yaw,relative_yaw,1-exp(-dt*14))
 	recoil = maxf(0,recoil-dt*3.6)
-	var stride := smoothstep(0.0,0.29,speed)
-	var run := smoothstep(0.41,0.92,speed)
-	var step_rate := lerpf(1.25,2.09,run)
+	var stride := smoothstep(0.0,0.29,speed)*(1-water)*(1-slump)
+	var run := smoothstep(0.41,0.92,speed)*(1-water)
+	var step_rate := lerpf(1.32,2.17,run)*sqrt(151.0/HEIGHTS[number-1])
 	phase = fmod(phase+TAU*dt*step_rate*stride,TAU)
+	stroke = fmod(stroke+dt*TAU*(0.48+speed*0.81)*water,TAU)
 	var breath := sin(clock*2.75)
 	var lift := sin(travel*PI) if action!="" else 0.0
 	var climbing := action=="climb"
-	var slump := smoothstep(0,0.94,fall)
-	var bend := -0.04-0.23*run+0.025*breath-0.21*focus-0.58*lift+0.32*recoil-0.8*slump
-	var twist := 0.14*cos(phase)*stride-0.21*focus
-	var turn := sin(relative_yaw)*0.48*focus
+	var bend := -0.035-0.18*run+0.018*breath-0.14*focus-0.45*lift+0.14*recoil-0.8*slump-0.035*lean-0.20*absorb
+	bend = lerpf(bend,0.12,water)
+	var twist := 0.12*cos(phase)*stride-0.15*focus+0.09*water*sin(stroke)
+	var turn := sin(gait_yaw)*0.48*focus*(1-water)
 	var hips: Vector3 = offsets.Hips
-	var bounce := 1.2 + 2.2*stride + (2.6+3*run)*cos(phase*2+0.47*run)*stride
-	hips.y -= bounce+focus*3.1+slump*hips.y*0.72+lift*8.0
-	hips.x += 1.9*stride*sin(phase)
+	var bounce := 1.2+stride*(3.2+1.6*run+(2.1+run)*cos(phase*2-0.8))
+	hips.y -= bounce+focus*2.1+slump*hips.y*0.72+lift*5.0+absorb*11.0
+	hips.x += 1.6*stride*sin(phase)
+	# 踩水与前游保持颈部高度一致，俯身幅度变化时反算骨盆高度。
+	body_pitch = -water*(0.36+0.74*smoothstep(0,0.36,speed)*(1-0.6*focus))
+	var neck_span: float = offsets.Spine.y+offsets.Spine1.y+offsets.Spine2.y+offsets.Neck.y+offsets.Head.y
+	var float_y: float = 0.76*HEIGHTS[number-1]-neck_span*cos(body_pitch+0.08)+1.5*cos(stroke*2)
+	hips.y = lerpf(hips.y,float_y,water)
 	rig.set_bone_pose_position(indices.Hips,hips)
-	_rot("Hips",_y(turn))
+	_rot("Hips",_y(turn)*_x(body_pitch))
 	_rot("Spine",_x(bend*0.46)*_y(twist*0.5-turn*0.5))
 	_rot("Spine1",_x(bend*0.36)*_y(twist*0.5-turn*0.5))
 	_rot("Spine2",_x(bend*0.18)*_z(0.025*breath+0.04*stride*sin(phase)))
-	_rot("Neck",_x(-bend*0.36))
-	_rot("Head",_x(-bend*0.58+tilt*focus*0.5-0.37*slump)*_y(-twist*0.9+sin(clock*1.6)*0.08*(1-stride)*(1-focus)))
+	_rot("Neck",_x(-bend*0.36-body_pitch*0.42))
+	_rot("Head",_x(-bend*0.58-body_pitch*0.52+tilt*focus*0.5-0.37*slump)*_y(-twist*0.9+sin(clock*1.6)*0.08*(1-stride)*(1-focus)))
 	for side in ["Left","Right"]:
 		var sign_x := -1.0 if side=="Left" else 1.0
 		var cycle := fmod(phase/TAU+(0.5 if side=="Left" else 0.0),1.0)
-		var wave := cos(cycle*TAU)
+		var wave := cos(cycle*TAU-0.24)
 		_leg(side,cycle,stride,run,lift,climbing,slump,hips.y,sign_x)
 		var pitch := -wave*stride*(0.41+run*0.43)-0.21-0.38*run+0.04*sin(clock*2.7)
-		var flex := 0.22+stride*0.37+run*0.68
-		var spread := 0.105+0.07*run
-		if number==4:
-			spread += 0.135*(1-focus)
+		var flex := 0.22+stride*(0.32-0.13*sin(cycle*TAU))+run*0.63
+		var spread: float = ARM_SPACE[number-1]+0.07*run
+		var pull_phase := stroke+PI if side=="Left" else stroke
+		var paddle := smoothstep(0,0.36,speed)
+		pitch = lerpf(pitch,0.45-body_pitch+cos(pull_phase)*(0.36+0.72*paddle),water)
+		flex = lerpf(flex,0.68+0.46*sin(pull_phase),water)
+		spread += water*(0.48-0.32*sin(pull_phase))
 		if side=="Left":
-			pitch = lerpf(pitch,1.39-bend+tilt,focus)
-			flex = lerpf(flex,0.23,focus)
+			pitch = lerpf(pitch,1.39-bend-body_pitch+tilt+0.07*recoil,focus)
+			flex = lerpf(flex,0.23+0.22*recoil,focus)
+			spread = lerpf(spread,0.09,focus)
 		else:
 			pitch = lerpf(pitch,0.12,focus)
 			flex = lerpf(flex,1.36,focus)
@@ -120,6 +155,10 @@ func pose(dt: float, velocity: float, aiming: bool, tint: Color):
 				pitch = lerpf(pitch,lerpf(2.34,0.35,pull)+sign_x*0.13,reach)
 				flex = lerpf(flex,0.28+0.6*lift,reach)
 				spread += 0.14*lift
+			elif action=="drop":
+				pitch = lerpf(pitch,0.28-0.56*sin(PI*travel),reach)
+				spread += 0.94*lift
+				flex = lerpf(flex,0.41,reach)
 			else:
 				var plant := 1.0-smoothstep(0.18,0.61,travel)
 				pitch = lerpf(pitch,(-0.94+plant*1.97) if sign_x<0 else (1.12-1.35*plant),reach)
@@ -135,8 +174,9 @@ func pose(dt: float, velocity: float, aiming: bool, tint: Color):
 func _arm(side: String, pitch: float, flex: float, spread: float):
 	var a: Vector3 = offsets[side+"ForeArm"]
 	var b: Vector3 = offsets[side+"Hand"]
-	var upper := _z(spread)*_x(pitch)*Quaternion(a.normalized(),Vector3.DOWN)
-	var lower := _z(spread)*_x(pitch+flex)*Quaternion(b.normalized(),Vector3.DOWN)
+	# 先外展再屈肩，避免手抬过肩后向内翻入脸部或披风。
+	var upper := _x(pitch)*_z(spread)*Quaternion(a.normalized(),Vector3.DOWN)
+	var lower := _x(pitch+flex)*_z(spread*0.68)*Quaternion(b.normalized(),Vector3.DOWN)
 	_rot(side+"Arm",upper)
 	_rot(side+"ForeArm",upper.inverse()*lower)
 	_rot(side+"Hand",_x(0.01))
@@ -172,19 +212,34 @@ func _leg(side: String, cycle: float, stride: float, run: float, lift: float, cl
 	var support := lerpf(0.52,0.31,run)
 	var swing := clampf((cycle-support)/(1-support),0,1)
 	var step := (1-2*cycle/support) if cycle<support else (-cos(PI*swing))
-	var reach := (29+12*run)*stride*step
-	var travel_dir := relative_yaw*focus
+	var rate := lerpf(1.32,2.17,run)*sqrt(151.0/HEIGHTS[number-1])
+	var reach := minf(speed*520.0*support/(2*rate),(a+b)*0.53)*stride*step
+	var travel_dir := gait_yaw*focus
 	var side_reach := sin(travel_dir)*reach
 	reach *= cos(travel_dir)
-	var raise := (10+21*run)*stride*pow(sin(PI*swing),2)
-	var v := hip_y-9.4-raise
+	var raise := (9+16*run)*stride*pow(sin(PI*swing),2)
+	var foot_x: float = offsets[side+"UpLeg"].x+sign_x*3.0-side_reach
+	var ground := slope.dot(Vector2(foot_x,-reach))*(1-water)*(1-lift)
+	var v: float = hip_y-0.065*HEIGHTS[number-1]-raise-clampf(ground,-10,15)
 	var d := clampf(Vector3(v,reach,side_reach).length(),absf(a-b)+0.01,a+b-0.02)
 	var angle := atan2(reach,v)
 	var knee := acos(clampf((d*d-a*a-b*b)/(2*a*b),-1,1))
 	var upper := angle+acos(clampf((a*a+d*d-b*b)/(2*a*d),-1,1))
-	var tuck := 1.05 if climb else 1.45
-	upper = lerpf(upper,tuck+sign_x*0.48,lift)
-	knee = lerpf(knee,1.75+sign_x*0.35,lift)
+	var tuck := 1.18+sign_x*0.23
+	var fold := 1.73+sign_x*0.18
+	if climb:
+		# 贴壁时小腿后收，脚抬到台面后再交替迈膝。
+		var plant := smoothstep(0.52+sign_x*0.05,0.76+sign_x*0.05,travel)
+		tuck = lerpf(0.24,1.18,plant)
+		fold = lerpf(0.94,1.53,plant)
+	elif action=="drop":
+		tuck = 0.48+sign_x*0.21
+		fold = 0.87-sign_x*0.26
+	upper = lerpf(upper,tuck,lift)
+	knee = lerpf(knee,fold,lift)
+	var kick := sin(stroke*2)*sign_x
+	upper = lerpf(upper,0.18+kick*0.31,water)
+	knee = lerpf(knee,0.48+0.29*cos(stroke*2)*sign_x,water)
 	knee = lerpf(knee,1.93,slump)
 	upper = lerpf(upper,0.48,slump)
 	var spread := (0.042+0.12*focus+lift*0.15)*sign_x-atan2(side_reach,v)
@@ -193,4 +248,8 @@ func _leg(side: String, cycle: float, stride: float, run: float, lift: float, cl
 	var low := _z(spread)*_x(upper-knee-atan2(-calf.z,-calf.y))
 	_rot(side+"UpLeg",high)
 	_rot(side+"Leg",high.inverse()*low)
-	_rot(side+"Foot",low.inverse()*_x(-0.74*raise/32.0-0.55*lift-0.92*slump))
+	var heel := stride*(0.13+0.07*run)*(1-smoothstep(0,0.11,cycle)+smoothstep(0.85,1,cycle))
+	var toe_off := stride*smoothstep(support-0.11,support,cycle)*(1-smoothstep(0,0.34,swing))
+	var foot_pitch := heel-0.31*toe_off-0.51*raise/32.0-0.43*lift-0.92*slump-0.89*water
+	var contact := (1-water)*(1-lift)*(1-smoothstep(0,8,raise))
+	_rot(side+"Foot",low.inverse()*_z(atan(slope.x)*contact)*_x(foot_pitch-atan(slope.y)*contact))

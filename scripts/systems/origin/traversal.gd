@@ -14,6 +14,8 @@ var field
 var face := Vector2.ZERO
 var from_y := 0.0
 var to_y := 0.0
+var clearance_y := 0.0
+var edge_fraction := 0.0
 
 func build(terrain, rules):
 	land = terrain
@@ -112,6 +114,18 @@ func begin(p: Vector2, forward: Vector2) -> bool:
 		action = "vault"
 	to_y = item.top if action=="climb" else land.level(end)
 	face = (end-p).normalized()
+	# 依实际起跳距离定位岩唇或倒木，避免远近起跳共用一条固定抛物线。
+	var path_length := maxf(0.01,p.distance_to(end))
+	var center: Vector2 = item.at-p
+	if action=="drop":
+		# 出台前先跨过岩面。交点按包含侧石和鞋长的安全半径计算。
+		var along := center.dot(face)
+		edge_fraction = (along+sqrt(maxf(0,167.0*167.0-center.length_squared()+along*along)))/path_length
+	elif action=="climb":
+		edge_fraction = clampf((center.length()-163.0)/path_length,0,1)
+	else:
+		edge_fraction = center.dot(face)/path_length
+		clearance_y = maxf(maxf(from_y,to_y)+70.0,item.top+43.0)
 	progress = 0.0
 	prompt = ""
 	return true
@@ -121,23 +135,27 @@ func advance(p: Vector2, offset: Vector2, dt: float) -> Vector2:
 		if not ledge.is_empty():
 			floor_y = ledge.top
 			return ledge.at+(p+offset-ledge.at).limit_length(108.0)
-		var result: Vector2 = field.move(p,offset)
+		var result: Vector2 = field.move_player(p,offset)
 		floor_y = land.level(result)
 		return result
 	var duration: float = {"vault":0.66,"climb":1.13,"drop":0.68}[action]
 	progress = minf(1,progress+dt/duration)
 	var t := progress
-	var horizontal := t
-	var rise := t
-	var arc := 88.0
+	var horizontal := smoothstep(0,1,t)
 	if action=="climb":
-		horizontal = 0.38*smoothstep(0,0.35,t)+0.62*smoothstep(0.49,0.97,t)
-		rise = smoothstep(0.10,0.78,t)
-		arc = 16
+		# 靠近、抓握上拉、膝盖越沿、站稳。先垂直抬脚再向台内移动。
+		horizontal = edge_fraction*smoothstep(0,0.26,t)+(1-edge_fraction)*smoothstep(0.61,0.97,t)
+		floor_y = lerpf(from_y,to_y,smoothstep(0.10,0.70,t))+13.0*sin(PI*t)*smoothstep(0.30,0.65,t)
 	elif action=="drop":
-		rise = smoothstep(0.36,1,t)
-		arc = 20
-	floor_y = lerpf(from_y,to_y,rise)+sin(t*PI)*arc
+		var leave := clampf(edge_fraction*0.82,0.24,0.69)
+		horizontal = edge_fraction*smoothstep(0,leave+0.08,t)+(1-edge_fraction)*smoothstep(leave-0.10,1,t)
+		floor_y = lerpf(from_y,to_y,smoothstep(leave+0.08,1,t))+21.0*sin(t*PI)
+	else:
+		# 近距离起跳先提膝。以树干为中点，跨过侧枝再落地。
+		var approach := smoothstep(0.18,0.58,t)
+		horizontal = edge_fraction*approach+(1-edge_fraction)*smoothstep(0.42,1,t)
+		floor_y = lerpf(from_y,clearance_y,smoothstep(0.035,0.31,t))
+		floor_y = lerpf(floor_y,to_y,smoothstep(0.69,1,t))+5.0*sin(t*PI)
 	if progress>=1:
 		action = ""
 	return start.lerp(end,horizontal)

@@ -104,9 +104,9 @@ func build_features():
 			F.rod(head,fork,Vector3(s*13,48,-6),2.5,"f7c761","tip")
 			F.rod(head,fork,Vector3(s*25,40,0),2.3,"f7c761","tip")
 			for i in 3:
-				F.part(head,"sphere",Vector3(s*(16+6*i),45-i*4,-3),Vector3(5,9,2.7),light if i!=1 else "4ec637",Vector3(5,0,-s*(30+18*i)))
+				F.part(head,"sphere",Vector3(s*(16+6*i),45-i*4,-3),Vector3(5,9,2.7),light if i!=1 else Color("4ec637"),Vector3(5,0,-s*(30+18*i)))
 			for i in 5:
-				F.part(body,"sphere",Vector3(s*15,63-i*2,19-i*4),Vector3(10,15,5),light if i%2==0 else "4cbe64",Vector3(50,0,s*32))
+				F.part(body,"sphere",Vector3(s*15,63-i*2,19-i*4),Vector3(10,15,5),light if i%2==0 else Color("4cbe64"),Vector3(50,0,s*32))
 		F.part(tail,"sphere",Vector3(0,8,-5),Vector3(11,17,10),light,Vector3(-35,0,0))
 
 	elif kind == "大地":
@@ -207,32 +207,35 @@ func act(dt: float, t: float, site: Dictionary, distance: float, ground):
 		settling = 1.0
 	last_phase = phase
 	settling = maxf(0.0,settling-dt*2.8)
-	var ready := smoothstep(0,0.93,u) if phase=="windup" else 0.0
+	var windup_weight := smoothstep(0,0.93,u) if phase=="windup" else 0.0
 	var launch := u if phase=="attack" else 0.0
 	var recover := 1.0-smoothstep(0.05,0.88,u) if phase=="recover" else 0.0
 	if phase=="attack":
-		ready = 1.0-smoothstep(0,0.31,u)
-		recover = smoothstep(0.76,1.0,u)
+		# 火闪前段扑击、后段站稳吐火。图鉴与独立预览没有锁定路径时沿用整段扑击。
+		if kind=="雷火" and site.has("lanes"):
+			launch = clampf(u/site.lanes[0].t1,0.0,1.0)
+		windup_weight = 1.0-smoothstep(0,0.31,launch)
+		recover = smoothstep(0.76,1.0,launch)
 	var prev := body.transform
 	var old_head := head.transform
 	var old_tail := tail.transform
-	_pose(t+seed_time,ready,launch,recover,ground)
+	_pose(t+seed_time,windup_weight,launch,recover,ground)
 	if settling>0:
 		var weight := minf(0.93,settling*settling)
 		body.transform = body.transform.interpolate_with(prev,weight)
 		head.transform = head.transform.interpolate_with(old_head,weight)
 		tail.transform = tail.transform.interpolate_with(old_tail,weight)
 
-func _pose(time: float, ready: float, launch: float, recover: float, ground):
+func _pose(time: float, windup_weight: float, launch: float, recover: float, ground):
 	var spring := sin(launch*PI)
-	var effort := maxf(ready,maxf(spring,recover))
+	var effort := maxf(windup_weight,maxf(spring,recover))
 	var pain := sin(flinch*PI/0.23)
 	var bounce := sin(stride*2)*pace
 	var breath := sin(time*2.84)
 	var lift := 0.0
 	var tuck := 0.0
-	var dip := 5*ready+3*recover
-	var pitch := ready*0.09
+	var dip := 5*windup_weight+3*recover
+	var pitch := windup_weight*0.09
 	var nod := 0.0
 	var trail := sin(time*3.86)*0.31
 	var reach := 0.0
@@ -242,12 +245,12 @@ func _pose(time: float, ready: float, launch: float, recover: float, ground):
 		"草木":
 			# 抬头聚力，再抬起前蹄向地面踏落。
 			var graze := smoothstep(0.4,0.96,sin(time*1.44)) if last_phase=="idle" else 0.0
-			nod = -0.49*ready+0.45*recover+0.55*graze
+			nod = -0.49*windup_weight+0.45*recover+0.55*graze
 			pitch = -0.52*spring+0.10*recover+0.23*graze
 			lift = 9*spring
 			trail += 0.43*sin(time*9)
 		"大地":
-			retract = maxf(ready,maxf(spring,0.85*recover))
+			retract = maxf(windup_weight,maxf(spring,0.85*recover))
 			lift = 20*spring
 			tuck = retract
 			dip = 4*retract
@@ -255,47 +258,47 @@ func _pose(time: float, ready: float, launch: float, recover: float, ground):
 			trail *= 0.18
 		"冰雪":
 			var sniff := 0.38+0.084*sin(time*11) if last_phase=="walk" else 0.0
-			nod = 0.38*ready-0.46*spring+sniff
-			dip += 6*ready
-			pitch = 0.21*ready-0.20*spring
+			nod = 0.38*windup_weight-0.46*spring+sniff
+			dip += 6*windup_weight
+			pitch = 0.21*windup_weight-0.20*spring
 			trail += 0.57*sin(time*6)*effort
 			stretch = 1+0.36*effort+0.05*breath
 		"雷火":
-			dip += 6*ready
+			dip += 6*windup_weight
 			lift = 103*spring
 			# 前半程昂首，后半程前爪下探准备着地。
-			pitch = -0.44*sin(launch*TAU)+0.16*ready
+			pitch = -0.44*sin(launch*TAU)+0.16*windup_weight
 			reach = spring
-			nod = 0.24*ready-0.18*spring
+			nod = 0.24*windup_weight-0.18*spring
 			stretch = 1+0.32*spring
 		"金刚":
-			nod = 0.40*ready+0.34*spring-0.4*recover
-			pitch = 0.19*ready+0.13*spring
+			nod = 0.40*windup_weight+0.34*spring-0.4*recover
+			pitch = 0.19*windup_weight+0.13*spring
 			trail *= 0.42
 		"梦幻":
 			# 蜷身、隐没，闪至落点后扑下。
 			lift = 14+7*sin(time*2.2)+46*spring
-			tuck = 0.58*ready+0.86*spring
-			pitch = -0.25*ready+0.44*spring
-			nod = -0.22*ready
+			tuck = 0.58*windup_weight+0.86*spring
+			pitch = -0.25*windup_weight+0.44*spring
+			nod = -0.22*windup_weight
 			trail += 0.54*sin(time*2.5)
 			body.scale = Vector3.ONE*(1-0.93*pow(spring,5))
-	body.position = Vector3(0,lift-dip+breath*0.68+bounce*1.53,-4*pain-6*ready)
+	body.position = Vector3(0,lift-dip+breath*0.68+bounce*1.53,-4*pain-6*windup_weight)
 	body.rotation = Vector3(pitch-0.08*pain,0.031*pace*cos(stride),0.045*pace*sin(stride))
 	head.position = head_rest+Vector3(0,1.6*breath-3*recover,-38*retract-3*pain)
 	head.rotation.x = nod-0.05+sin(time*2.1)*0.063-0.18*pain+0.14*settling
 	head.rotation.y = (1-effort)*(0.22*sin(time*1.4)+0.06*cos(time*0.8))
 	head.rotation.z = 0.074*sin(time*1.8)+0.17*pain
 	for i in ears.size():
-		ears[i].rotation.x = -0.66*ready+0.15*maxf(0,sin(time*6.8+i))**4
-	var flick := 0.66*ready if kind=="冰雪" else -0.32*ready
+		ears[i].rotation.x = -0.66*windup_weight+0.15*maxf(0,sin(time*6.8+i))**4
+	var flick := 0.66*windup_weight if kind=="冰雪" else -0.32*windup_weight
 	tail.rotation = Vector3(0.14*breath+flick,trail,0.08*pace*cos(stride))
 	tail.scale = Vector3.ONE*stretch
 	aura.position.y = body.position.y+height+10
 	aura.rotation.y = time*0.58+launch*TAU
 	aura.scale = Vector3.ONE*(1+effort*0.36+0.19*pain)
 	for eye in eyes:
-		eye.scale.y = 0.12 if fmod(time,3.6)<0.12 or pain>0.90 else 1.0-0.28*ready
+		eye.scale.y = 0.12 if fmod(time,3.6)<0.12 or pain>0.90 else 1.0-0.28*windup_weight
 	for i in legs.size():
 		var front := i%2==1
 		var side := -1.0 if i<2 else 1.0
@@ -307,7 +310,7 @@ func _pose(time: float, ready: float, launch: float, recover: float, ground):
 		pad.z += reach*(22 if front else -20)
 		pad.y += maxf(0,cos(cycle))*pace*height*0.23
 		if kind=="金刚" and i==3:
-			pad.y += 11*ready*maxf(0,sin(time*16))
+			pad.y += 11*windup_weight*maxf(0,sin(time*16))
 		if kind=="草木" and front:
 			pad.y += 24*spring
 		if ground!=null and lift<10:
