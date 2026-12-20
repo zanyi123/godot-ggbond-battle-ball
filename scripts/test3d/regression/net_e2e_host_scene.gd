@@ -33,14 +33,18 @@ func _run() -> void:
 	if not _started:
 		_finish({"ok": false, "err": "match_started timeout", "phase": s.phase})
 		return
-	# 真 battle 场景（预设 auto_simulate=全 AI 自动开赛；半场压缩 1s，中场自动 ×0.2）
-	GameManager.sim_half_duration_override = 15.0   # e2e 时序：给 guest 副本启动+指令回环留真时窗（≈4.4s）
+	# 真 battle 场景（联机同构路径：非 sim→USE_3D_SCENE 3D 桥挂载=与主人实机同画面形态；开赛走 F4 联机自动开赛分支）
+	GameManager.sim_half_duration_override = 15.0   # e2e 时序：给 guest 副本启动+指令回环留真时窗
 	var scene: Node = (load("res://scenes/battle/battle_arena.tscn") as PackedScene).instantiate()
-	scene.set("auto_simulate", true)
-	scene.set("sim_time_scale", 6.0)
 	scene.configure_match(_cfg)   # S5-2：阵容配置须在 add_child（_ready/_setup_teams）前就位
 	_arena = scene
 	add_child(scene)
+	# 实图取证：战场渲染稳定后抓 host 窗口真实画面（W1 比例/W3 HUD 读图用；headless 下 img 为空自动跳过）
+	await get_tree().create_timer(2.5).timeout
+	var himg := get_viewport().get_texture().get_image()
+	if himg != null and himg.get_width() > 0:
+		himg.save_png("res://sim_results/shot_host.png")
+		print("[SHOT] host saved ", himg.get_width(), "x", himg.get_height())
 	# battle 的 sim 结束流程会 quit 进程：落盘必须内联在 result 回调（emit 同步执行，先于 quit）
 	s.match_result.connect(func(r: Dictionary):
 		_result = r

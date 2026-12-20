@@ -192,6 +192,8 @@ func _ready() -> void:
 	# （不动 sim_half_duration_override：e2e worker 依赖其预设；真机本就为 0=正常时长）
 	if NetManager.active and NetManager.session != null and NetManager.session.is_host and not auto_simulate:
 		call_deferred("_on_prep_match_started")
+	# 装备在 _on_prep_match_started 内（HUD 构建后）→挂 deferred 重刷（等装备完成）
+	call_deferred("_net_refresh_hud_after_equip")
 
 	# === 3D 场景桥接层（USE_3D_SCENE=true 时激活；2D 逻辑零改动，bridge 只读同步）===
 	if USE_3D_SCENE and (not auto_simulate or full_ai_observe):  # sim 强制纯 2D（基线可比）；--fullai 观察模式保留 3D（10工单P1）
@@ -553,6 +555,13 @@ func _net_guest_init() -> void:
 	# ★ 2026-11-01：guest 侧副本球员也要装技能（HUD 显示用）。
 	#   注意 _on_prep_match_started 只有 host 会调（_ready 里 is_host 守卫），guest 必须在这里装。
 	_net_equip_spirits_from_picks()
+	# 工单01：装备发生在 HUD 构建之后（?号根因）——按最新 equipped 重刷技能栏
+	var _hud_n: Node = ui_layer.get_node_or_null("HUD") if ui_layer != null else null
+	if _hud_n != null and _hud_n.has_method("setup_players"):
+		var own: CharacterBody2D = _net_local_player()
+		var own_team: Array = team_b_players if str((NetManager.session._match_config.get("roster_b", [{}])[0] if NetManager.session._match_config.get("roster_b", []).size() > 0 else {"team": "b"}).get("team")) == "b" else team_a_players
+		var other_team: Array = team_a_players if own_team == team_b_players else team_b_players
+		_hud_n.setup_players(own_team, other_team)
 	print("[Net] guest 副本模式：快照驱动渲染+输入上行+聊天 HUD")
 
 
@@ -656,20 +665,35 @@ func _net_guest_forward_input(delta: float) -> void:
 		_net_throw_prev = true
 	else:
 		_net_throw_prev = false
-	# 变化触发式上行：零输入且无事件不发包（省带宽；host 侧 0.5s 超时归零）
-	if mv == Vector2.ZERO and slot == -1 and switch_idx == -1 and not do_throw:
+	# W2 鼠标引导朝向（持续语义）：鼠标方向变化>5° 即随包上行（host 每包设 facing，与单机 update_aim_from_mouse 同字段）
+	var aim_now := Vector2.ZERO
+	var own: Node = input_mgr.controlled_player if input_mgr else null
+	if own != null and is_instance_valid(own):
+		var own2d := own as Node2D
+		if own2d != null:
+			var dv: Vector2 = get_local_mouse_position() - own2d.global_position
+			if dv.length_squared() > 100.0:
+				aim_now = dv.normalized()
+	var aim_moved: bool = aim_now != Vector2.ZERO and (_net_last_aim == Vector2.ZERO or absf(aim_now.angle_to(_net_last_aim)) > 0.09)
+	if aim_now != Vector2.ZERO:
+		_net_last_aim = aim_now
+	# 变化触发式上行：零输入且无事件且朝向未变不发包（省带宽；host 侧 0.5s 超时归零）
+	if mv == Vector2.ZERO and slot == -1 and switch_idx == -1 and not aim_moved:
 		return
 	var cmd: Dictionary = NetSchema.make_input_command(
 		NetManager.session.local_peer_id(), 0, mv, slot, switch_idx)
 	if do_throw:
 		cmd["aim_dir"] = aim
 		cmd["throw_power"] = power
+	elif aim_now != Vector2.ZERO and aim_moved:
+		cmd["aim_dir"] = aim_now   # 鼠标引导朝向包（host 持续设 facing）
 	NetManager.session.transport.send_to_host(NetSchema.MSG_INPUT_CMD, cmd)
 
 var _net_switch_prev: Dictionary = {}
 var _net_throw_prev: bool = false
 
 var _net_input_t: float = 0.0
+var _net_last_aim: Vector2 = Vector2.ZERO
 var _net_skill_prev: Dictionary = {}
 
 ## 工单01 S5：联机三档通用阵容——roster 条目按 slot 落标准点位（1v1 单点位/COOP 与 6P 标准 3v3 点位），
@@ -811,7 +835,12 @@ func _setup_ui() -> void:
 	team_b_arr.assign(team_b_players)
 	# 快捷技能栏名册数据源（d18fee1）：_setup_ui 先于 _setup_spirit_system 执行，此处 spirit_system 可为 null（防御）
 	hud.spirit_trigger = (spirit_system.skill_trigger if "skill_trigger" in spirit_system else null) if spirit_system != null else null
-	hud.setup_players(team_a_arr, team_b_arr)
+	# 工单01 主人实测（面板对称）：guest 视角=本端队(B)在底、敌方(A)在顶——两端各自按本端队构建=天然对称
+	var local_team := "b" if (NetManager.active and NetManager.session != null and not NetManager.session.is_host) else "a"
+	if local_team == "b":
+		hud.setup_players(team_b_arr, team_a_arr)
+	else:
+		hud.setup_players(team_a_arr, team_b_arr)
 
 	# 通信系统在 _setup_ai_manager 之后创建,这里先保存HUD引用
 	# HUD的comm_system连接在 _setup_comm_system 中完成
@@ -994,8 +1023,9 @@ func _on_player_defeated(player: CharacterBody2D) -> void:
 	var pname: String = player.char_data.get("name", "?") if player.char_data else "?"
 	print("[Match] %s (队%s) 被击败,移动到外场" % [pname, player.team])
 
-	# 暂停比赛
-	GameManager.pause_match()
+	# 暂停比赛（单机语义：暂停等玩家处置；联机=D7/D11 出局不干扰比赛进行，流放转外场照走）
+	if not NetManager.active:
+		GameManager.pause_match()
 
 	# 计算偏移量(避免多个球员同时被击败时重叠)
 	var defeated_count: int = 0
@@ -1064,8 +1094,9 @@ func _check_violations() -> void:
 
 func _handle_violation(player: CharacterBody2D, violation_type: int) -> void:
 	"""处理违规事件"""
-	# 暂停比赛
-	GameManager.pause_match()
+	# 暂停比赛（单机语义：暂停等玩家处置；联机=D7/D11 出局不干扰比赛进行，流放转外场照走）
+	if not NetManager.active:
+		GameManager.pause_match()
 
 	# 计算对手得分
 	var scoring_team := "b" if player.team == "a" else "a"
@@ -1176,6 +1207,9 @@ func _on_match_paused() -> void:
 	if input_mgr:
 		input_mgr.set_physics_process(false)
 
+	# 工单01 S5 欠账补：暂停/恢复双端同步（NOTICE pause；guest 转真暂停）
+	if NetManager.active and NetManager.session != null and NetManager.session.is_host:
+		NetManager.session.broadcast_notice_raw(NetSchema.make_notice("pause", "", "true"))
 
 func _on_match_resumed() -> void:
 	"""比赛恢复时恢复输入"""
@@ -1186,6 +1220,9 @@ func _on_match_resumed() -> void:
 		if player and is_instance_valid(player):
 			player.set_physics_process(true)
 
+	# 工单01 S5 欠账补：恢复同步广播
+	if NetManager.active and NetManager.session != null and NetManager.session.is_host:
+		NetManager.session.broadcast_notice_raw(NetSchema.make_notice("pause", "", "false"))
 
 func _on_phase_changed(new_phase: int) -> void:
 	match new_phase:
@@ -2145,8 +2182,9 @@ func _show_preparation_ui() -> void:
 	# 显示备战界面
 	preparation_ui.visible = true
 
-	# 暂停比赛
-	GameManager.pause_match()
+	# 暂停比赛（单机语义：暂停等玩家处置；联机=D7/D11 出局不干扰比赛进行，流放转外场照走）
+	if not NetManager.active:
+		GameManager.pause_match()
 
 	# 锁定输入
 	match_started = false
@@ -2679,6 +2717,7 @@ func _net_equip_spirits_from_picks() -> void:
 					continue
 				sd = spirits[equipped % spirits.size()]
 			pl.equip_spirit(sd)
+			_sync_player_skill_tables(pl)   # 工单01：equip_spirit 只填 equipped_skills——键表/上场表必须同步（单机备战链刷新，联机链缺=『没有该位置技能』）
 			equipped += 1
 	# 无 roster（walk-in 或 AI 补位）的球员也必须有技能，否则同样是"打不了"
 	if equipped < (team_a_players.size() + team_b_players.size()):
@@ -2690,9 +2729,35 @@ func _net_equip_spirits_from_picks() -> void:
 					continue
 				if pl2.has_method("get_equipped_skills") and pl2.get_equipped_skills().is_empty():
 					pl2.equip_spirit(spirits[k % spirits.size()])
+					_sync_player_skill_tables(pl2)
 					k += 1
 					equipped += 1
 	print("[Net] 联机技能导入完成：%d 名球员已装备元灵" % equipped)
+
+
+## 工单01：联机装备完成后重刷 HUD 技能栏（?号根因=HUD 构建早于装备）
+func _net_refresh_hud_after_equip() -> void:
+	var _hud_n: Node = ui_layer.get_node_or_null("HUD") if ui_layer != null else null
+	if _hud_n == null or not _hud_n.has_method("setup_players"):
+		return
+	var is_guest_side: bool = NetManager.session != null and not NetManager.session.is_host
+	var own_arr: Array = team_b_players if is_guest_side else team_a_players
+	var other_arr: Array = team_a_players if is_guest_side else team_b_players
+	_hud_n.setup_players(own_arr, other_arr)
+
+## 工单01：把球员 equipped_skills 同步进技能系统两表（skill_state_manager 键表+spirit_system 上场表）
+func _sync_player_skill_tables(pl: CharacterBody2D) -> void:
+	var pid: int = pl.get_instance_id()
+	var skill_ids: Array[String] = []
+	for sid in pl.get_equipped_skills():
+		skill_ids.append(str(sid))
+	# ⚠ 入口名铁律：键表=setup_player_skills（复数 s 结尾；set_ 版不存在→has_method 静默跳过=无声失败实锤）
+	if skill_state_manager != null and skill_state_manager.has_method("setup_player_skills"):
+		skill_state_manager.setup_player_skills(pid, skill_ids)
+	if spirit_system != null and spirit_system.has_method("set_player_skills"):
+		spirit_system.set_player_skills(pid, skill_ids)
+	if spirit_system != null and "skill_trigger" in spirit_system:
+		pl.spirit_trigger = spirit_system.skill_trigger
 
 
 # ===== 结算界面 =====

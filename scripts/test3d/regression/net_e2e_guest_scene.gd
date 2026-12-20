@@ -75,6 +75,12 @@ func _run() -> void:
 	for e in (arena._match_config.get("roster_b", []) as Array):
 		if int((e as Dictionary).get("peer_id", 0)) == NetManager.local_peer_id() and arena.team_b_players.size() > 0:
 			guest_pl = arena.team_b_players[0]
+	# 实图取证：guest 窗口真实画面（W1 比例/W3 HUD 读图用）
+	await get_tree().create_timer(1.2).timeout
+	var gimg := get_viewport().get_texture().get_image()
+	if gimg != null and gimg.get_width() > 0:
+		gimg.save_png("res://sim_results/shot_guest.png")
+		print("[SHOT] guest saved ", gimg.get_width(), "x", gimg.get_height())
 	var x0: float = guest_pl.global_position.x if guest_pl != null else 0.0
 	for i in 30:
 		s.send_input_command(Vector2(1, 0), -1)   # 持续右移（host 远端驱动→快照回显）

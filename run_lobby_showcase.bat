@@ -1,4 +1,4 @@
 @echo off
-rem U0-7 路 鍗忎細澶у巺鏍峰紶瀹炴満鐩鍏ュ彛锛堢編鏈疷I涔欑嚎 路 涓讳汉瀹氭澘鐢級
-rem 鍏抽棴绐楀彛鍗抽��鍑猴紱瑙傛劅鍙嶉缁欑編鏈疷I绐楀彛锛屾牱寮犲弬鏁板湪 scripts/ui/lobby_showcase.gd
-"E:\椤圭洰鍌ㄥ瓨\pvz-project\pvz-godot\tools\Godot_v4.6.2-stable_win64.exe" --path "E:\椤圭洰鍌ㄥ瓨\鍐崇珵鐞僢attle-ball" res://scenes/ui/lobby_showcase.tscn
+rem U0-7 · 协会大厅样张实机目检入口（美术UI乙线 · 主人定板用）
+rem 关闭窗口即退出；观感反馈给美术UI窗口，样张参数在 scripts/ui/lobby_showcase.gd
+"E:\项目储存\pvz-project\pvz-godot\tools\Godot_v4.6.2-stable_win64.exe" --path "E:\项目储存\决竞球battle-ball" res://scenes/ui/lobby_showcase.tscn

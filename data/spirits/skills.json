@@ -221,7 +221,9 @@
 				"player_def_up_flat"
 			],
 			"trigger": {
-				"condition": {},
+				"condition": {
+
+				},
 				"event": "Defend.BOUNCED"
 			},
 			"type": "passive",
@@ -245,7 +247,9 @@
 				"player_def_up_flat"
 			],
 			"trigger": {
-				"condition": {},
+				"condition": {
+
+				},
 				"event": "Hit.HIT_TAKEN"
 			},
 			"type": "passive"
@@ -910,7 +914,7 @@
 			"description": "魔术白球-攻\n外场上空生成多个白色爆炸魔术球，操控该球飞向对方进攻爆炸（工单23芬尼#2，原作逐字）",
 			"detail": "芬尼口径 type_id/spawn_count（handler 双窗键名兼容）；描述符经 wave F summon_spawn（count 口径落 min15，出手无碍）",
 			"element": "梦幻",
-			"energy_cost": 35,
+			"energy_cost": 35.0,
 			"icon_color": "#DDA0DD",
 			"icon_path": "",
 			"id": "fenny_2",
@@ -918,16 +922,16 @@
 			"operator": "OP_STEER",
 			"tag_params": {
 				"summon_spawn": {
-					"type_id": "fenny_magic_ball_att",
-					"spawn_count": 3.0
+					"spawn_count": 3.0,
+					"type_id": "fenny_magic_ball_att"
 				}
 			},
 			"tags": [
 				"summon_spawn"
 			],
 			"type": "active",
-			"unlock_cost": 0,
-			"unlock_level": 1
+			"unlock_cost": 0.0,
+			"unlock_level": 1.0
 		},
 		{
 			"base_description": "芬尼队·杯崔",
@@ -1090,6 +1094,39 @@
 			"type": "active",
 			"unlock_cost": 0.0,
 			"unlock_level": 1.0
+		},
+		{
+			"base_description": "模拟源兽式点地封锁",
+			"control_template": "gold_op_point",
+			"cooldown": 10.0,
+			"description": "模拟源兽式点地封锁\n该技能区域内持续伤害\n该技能无法移动（持续2秒）",
+			"detail": "使用现有危险区与定身标签组合，验证开发系统装配流程",
+			"element": "草木",
+			"energy_cost": 20,
+			"icon_color": "#FFFFFF",
+			"icon_path": "",
+			"id": "skill_草木_3",
+			"name": "测试·青藤封锁",
+			"operator": "OP_POINT",
+			"tag_params": {
+				"field_zone_danger": {
+					"damage_value": 10.0,
+					"duration": 10.0,
+					"position": "0,0",
+					"size": "200,200"
+				},
+				"player_root": {
+					"duration": 2.0,
+					"target": "enemies"
+				}
+			},
+			"tags": [
+				"field_zone_danger",
+				"player_root"
+			],
+			"type": "active",
+			"unlock_cost": 0,
+			"unlock_level": 1
 		}
 	]
 }

@@ -50,7 +50,7 @@ func _exit_tree() -> void:
 		_listener.stop()
 		_listener = null
 	# 账号面板已重挂视口根：随大厅退场回收（防泄漏/防僵尸面板）
-	# ⚠ _exit_tree 可能在 change_scene 的节点增删临界区内被调（10-31 主人错误栈实证）——
+w	# ⚠ _exit_tree 可能在 change_scene 的节点增删临界区内被调（10-31 主人错误栈实证）——
 	# remove_child 同步调用必炸 "Parent node is busy"；queue_free=deferred 自摘除，安全
 	if _account_panel != null and is_instance_valid(_account_panel) and _account_panel.get_parent() != null:
 		_account_panel.queue_free()

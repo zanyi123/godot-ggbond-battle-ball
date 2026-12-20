@@ -269,6 +269,12 @@ func _guest_handle(msg_type: int, d: Dictionary) -> void:
 			_set_phase(NetSchema.PHASE_LOBBY)
 			cancelled.emit(reason)
 		NetSchema.MSG_NOTICE:
+			# 工单01 S5 欠账补：host 暂停/恢复同步（guest 端真暂停；D1 中场门前暂由此承载）
+			if str(d.get("type", "")) == "pause":
+				if str(d.get("text", "")) == "true":
+					GameManager.pause_match()
+				else:
+					GameManager.resume_match()
 			notice.emit(d)
 		NetSchema.MSG_GATE:
 			_gate = d
@@ -336,17 +342,26 @@ func send_chat(text: String) -> void:
 		transport.send_to_host(NetSchema.MSG_CHAT, chat)
 
 ## S5-2 指令上行：guest 本地输入 → host（move=世界系方向；skill_slot=-1=无）
-func send_input_command(move: Vector2, skill_slot: int = -1) -> void:
+func send_input_command(move: Vector2, skill_slot: int = -1, aim_dir: Vector2 = Vector2.ZERO, throw_power: float = 0.0) -> void:
 	if is_host or transport == null:
 		return
 	# 指令走可靠通道：本构建 client→server 的不可靠上行实测全丢（快照下行不可靠却通——已探针实证）；
 	# 带宽账：InputCommand ~200B×20Hz×6 人 ≈24KB/s，LAN/家用上行无压力（高频 aim 优化后置）
-	transport.send_to_host(NetSchema.MSG_INPUT_CMD, NetSchema.make_input_command(local_peer_id(), 0, move, skill_slot, 0))
+	var cmd := NetSchema.make_input_command(local_peer_id(), 0, move, skill_slot, 0)
+	if aim_dir != Vector2.ZERO:
+		cmd["aim_dir"] = aim_dir
+		cmd["throw_power"] = throw_power
+	transport.send_to_host(NetSchema.MSG_INPUT_CMD, cmd)
 
 ## host：对局内推快照（S5 驱动；M1 测试用）
 func push_snapshot(snap: Dictionary) -> void:
 	if is_host:
 		transport.broadcast(NetSchema.MSG_SNAPSHOT, snap, NetSchema.CH_STATE, false)
+
+## host：原样广播一条 NOTICE（battle 层暂停同步等专用；不经本地 notice.emit 防回环）
+func broadcast_notice_raw(n: Dictionary) -> void:
+	if transport != null:
+		transport.broadcast(NetSchema.MSG_NOTICE, n)
 
 ## host：结束比赛进结算
 func end_match(result: Dictionary) -> void:

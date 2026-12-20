@@ -13,6 +13,13 @@ const EQUIP_SLOT_INFO := {
 }
 const EQUIP_SLOT_ORDER := ["glove", "jersey", "shoes"]
 
+# ---- 29号工单：技能AI开关面板（管理员正式平台开关）----
+# 与 full-ai 平台 observe_layer 同款机制：热切写 switches.json + registry reload（08§六 SOP）。
+# 此处无独立状态——管理员勾选=玩家模式正式游戏同一份开关（全局 switches.json 唯一一份）。
+const SpiritAIPrimitiveRegistry := preload("res://scripts/battle/spirit_ai/primitive_registry.gd")
+const SWITCHES_PATH := "res://data/systems/spirit_ai/switches.json"
+const SWITCH_WAVES := ["A", "B", "C", "D", "E"]
+
 signal match_started(team_a: Array[Dictionary], team_b: Array[Dictionary], player_control_index: int, player_team: String)
 signal back_to_menu_requested()
 
@@ -39,6 +46,10 @@ var _equip_popup_team: String = ""
 var _food_popup: Control = null
 var _food_popup_player_index: int = -1
 var _food_popup_team: String = ""
+
+var _sw_boxes: Dictionary = {}        # "master"/"A".."E" -> CheckBox
+var _switches_snapshot: String = ""   # 面板进入时 switches.json 原文（一键恢复用）
+var _sw_state_line: Label = null
 
 
 func _ready() -> void:
@@ -220,6 +231,161 @@ func _build_ui() -> void:
 	back_btn.add_theme_color_override("font_color", Color(1.0, 0.6, 0.6))
 	back_btn.pressed.connect(_on_back)
 	add_child(back_btn)
+
+	_build_switch_panel()
+
+
+# ==================== 29号工单：技能AI开关面板（正式平台开关） ====================
+# 位置=右下角空档（开始键右侧/返回键下方，1440x900 下三不遮挡）。
+# 热切≈2秒生效（写文件+reload，生效延迟=AI决策tick）；「恢复进入时状态」字节级还原快照。
+
+func _build_switch_panel() -> void:
+	_switches_snapshot = _read_switches_text()
+	var panel := PanelContainer.new()
+	panel.name = "SpiritAISwitchPanel"
+	panel.position = Vector2(780, 782)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(panel)
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 8)
+	margin.add_theme_constant_override("margin_right", 8)
+	margin.add_theme_constant_override("margin_top", 6)
+	margin.add_theme_constant_override("margin_bottom", 6)
+	panel.add_child(margin)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	margin.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "技能AI开关（正式平台·与玩家模式全局同源）"
+	title.add_theme_font_size_override("font_size", 13)
+	vbox.add_child(title)
+
+	var master_row := HBoxContainer.new()
+	vbox.add_child(master_row)
+	_sw_boxes["master"] = _make_switch(master_row, "总开关 master")
+	for wave in SWITCH_WAVES:
+		_sw_boxes[wave] = _make_switch(master_row, "波%s" % wave)
+
+	var btn_row := HBoxContainer.new()
+	vbox.add_child(btn_row)
+	btn_row.add_child(_make_button("一键全开", _on_sw_all_on))
+	btn_row.add_child(_make_button("全关(交付态)", _on_sw_all_off))
+	btn_row.add_child(_make_button("恢复进入时状态", _on_sw_restore))
+
+	_sw_state_line = Label.new()
+	_sw_state_line.add_theme_font_size_override("font_size", 12)
+	vbox.add_child(_sw_state_line)
+
+	SpiritAIPrimitiveRegistry.reload_switches()
+	_sync_sw_from_file()
+	_refresh_sw_state_line()
+
+
+func _make_switch(parent: Control, text: String) -> CheckBox:
+	var box := CheckBox.new()
+	box.text = text
+	box.add_theme_font_size_override("font_size", 12)
+	box.pressed.connect(_on_sw_clicked)
+	parent.add_child(box)
+	return box
+
+
+func _make_button(text: String, handler: Callable) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.add_theme_font_size_override("font_size", 12)
+	btn.pressed.connect(handler)
+	return btn
+
+
+func _on_sw_clicked() -> void:
+	_write_switches()
+
+
+func _on_sw_all_on() -> void:
+	for key in _sw_boxes:
+		_sw_boxes[key].set_pressed_no_signal(true)
+	_write_switches()
+
+
+func _on_sw_all_off() -> void:
+	for key in _sw_boxes:
+		_sw_boxes[key].set_pressed_no_signal(false)
+	_write_switches()
+
+
+func _on_sw_restore() -> void:
+	if _switches_snapshot.is_empty():
+		return
+	var f := FileAccess.open(SWITCHES_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(_switches_snapshot)
+		f.close()
+	SpiritAIPrimitiveRegistry.reload_switches()
+	_sync_sw_from_file()
+	_refresh_sw_state_line()
+	print("[DevPrep] switches.json 已恢复面板进入时状态")
+
+
+func _write_switches() -> void:
+	var current := _read_switches_json()
+	if current.is_empty():
+		push_warning("[DevPrep] switches.json 读取失败，热切中止")
+		return
+	current["master_enabled"] = _sw_boxes["master"].button_pressed
+	var waves: Dictionary = current.get("waves", {})
+	for wave in SWITCH_WAVES:
+		if _sw_boxes.has(wave) and waves.has(wave):
+			waves[wave] = _sw_boxes[wave].button_pressed
+	current["waves"] = waves
+	var f := FileAccess.open(SWITCHES_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(current, "	"))
+		f.close()
+	SpiritAIPrimitiveRegistry.reload_switches()
+	_refresh_sw_state_line()
+	print("[DevPrep] 开关已热切 → %s" % _sw_state_line.text)
+
+
+func _sync_sw_from_file() -> void:
+	var data := _read_switches_json()
+	if data.is_empty():
+		return
+	_sw_boxes["master"].set_pressed_no_signal(bool(data.get("master_enabled", false)))
+	var waves: Dictionary = data.get("waves", {})
+	for wave in SWITCH_WAVES:
+		if _sw_boxes.has(wave) and waves.has(wave):
+			_sw_boxes[wave].set_pressed_no_signal(bool(waves[wave]))
+
+
+func _refresh_sw_state_line() -> void:
+	if _sw_state_line == null:
+		return
+	var parts: Array[String] = []
+	parts.append("master=%s" % ("开" if SpiritAIPrimitiveRegistry._switches.get("master_enabled", false) else "关"))
+	for wave in SWITCH_WAVES:
+		parts.append("%s=%s" % [wave, "开" if SpiritAIPrimitiveRegistry.is_wave_enabled(wave) else "关"])
+	_sw_state_line.text = " ".join(parts)
+
+
+func _read_switches_text() -> String:
+	if not FileAccess.file_exists(SWITCHES_PATH):
+		return ""
+	var f := FileAccess.open(SWITCHES_PATH, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
+
+
+func _read_switches_json() -> Dictionary:
+	var text := _read_switches_text()
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	return parsed if parsed is Dictionary else {}
 
 
 func _build_player_card(index: int, team: String) -> Dictionary:

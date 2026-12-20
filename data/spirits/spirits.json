@@ -62,7 +62,8 @@
 			"skills": [
 				"skill_草木_1",
 				"skill_草木_2",
-				"skill_雷火_3"
+				"skill_雷火_3",
+				"skill_草木_3"
 			]
 		},
 		{
@@ -94,11 +95,25 @@
 			"element": "冰雪",
 			"icon_color": "#2E86C1",
 			"id": "spirit_1",
-			"level": 1,
-			"max_level": 10,
+			"level": 1.0,
+			"max_level": 10.0,
 			"name": "验收·阿朗姆",
 			"skills": [
 				"skill_冰雪_2"
+			]
+		},
+		{
+			"description": "配方出口验收元灵（2026-10-26）：持有配方1/2/3 的出口版技能，用于正式游戏全链验收",
+			"element": "雷火",
+			"icon_color": "#FF4500",
+			"id": "spirit_accept_linglong",
+			"level": 1.0,
+			"max_level": 10.0,
+			"name": "验收·玲珑",
+			"skills": [
+				"skill_雷火_2_ctl",
+				"skill_雷火_3_ctl",
+				"skill_雷火_4_ctl"
 			]
 		}
 	]

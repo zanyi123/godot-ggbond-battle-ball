@@ -39,7 +39,12 @@ var feedback := preload("feedback.gd").new()
 
 func _ready():
 	rules.setup(DataManager.elements,DataManager.spirits,Collection.load_records(PlayerSaveManager),encounter_seed)
-	hero = Ranger.new(int(PlayerSaveManager.save_data.get("origin_ranger",1)))
+	# JSON 旧档可能存为数字或数字字符串。异常值仅在本次进入时回退，不改写存档。
+	var saved: Variant = PlayerSaveManager.save_data.get("origin_ranger",1)
+	var index := 1
+	if saved is int or saved is float or (saved is String and saved.is_valid_int()):
+		index = int(saved)
+	hero = Ranger.new(index)
 	add_child(land)
 	land.build(rules)
 	add_child(traversal)
@@ -120,6 +125,7 @@ func _unhandled_input(event):
 			return
 		if event.keycode==KEY_V and not map_open:
 			if rules.target.is_empty() and traversal.action.is_empty():
+				interact = false
 				roster.open(hero.number)
 			else:
 				message = "脱战或落地后可切换球员"
@@ -127,6 +133,7 @@ func _unhandled_input(event):
 		if event.keycode==KEY_E and not map_open:
 			interact = true
 		if event.keycode == KEY_M:
+			interact = false
 			map_open = not map_open
 			feedback.beam_sound.stream_paused = map_open
 		if event.keycode == KEY_ESCAPE:

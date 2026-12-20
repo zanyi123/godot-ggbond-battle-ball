@@ -35,7 +35,13 @@ func gather() -> Dictionary:
 	var players: Array = []
 	for p in (bm.team_a_players + bm.team_b_players):
 		if p != null and is_instance_valid(p):
-			players.append({"id": p.get_instance_id(), "pos": [p.global_position.x, p.global_position.y]})
+			players.append({
+				"id": p.get_instance_id(),
+				"pos": [p.global_position.x, p.global_position.y],
+				"facing": [p.facing_direction.x, p.facing_direction.y],
+				"energy": float(p.get("spirit_energy")) if p.get("spirit_energy") != null else 0.0,
+				"energy_max": float(p.get("max_spirit_energy")) if p.get("max_spirit_energy") != null else 0.0,
+			})
 	var ball: Dictionary = {}
 	var b: Node2D = bm.ball_node
 	if b != null and is_instance_valid(b):
@@ -136,6 +142,7 @@ func apply_remote(delta: float) -> void:
 			if cmd.has("ts") and Time.get_ticks_msec() - int(cmd.get("ts", 0)) > 500:
 				mv = Vector2.ZERO
 			pl.velocity = mv * float(pl.get("speed") if pl.get("speed") != null else 300.0)
+			# W2 鼠标引导朝向：guest 上行 aim_dir（下方既有投球/瞄准消费段统一处理，不在此重复）
 			if mv != Vector2.ZERO:
 				apply_writes += 1
 				if guest_player_x0 < 0.0:
@@ -143,13 +150,16 @@ func apply_remote(delta: float) -> void:
 				guest_player_dx = pl.global_position.x - guest_player_x0
 			# ★ 2026-11-01 扩（主人实机：guest 投球/瞄准/切人全部失效）：
 			#   把 guest 上报的投球意图在 host 权威端执行（球物理只在 host 跑，guest 只报意图）。
-			if cmd.has("aim_dir") and cmd.get("aim_dir") != null and bm != null:
+			if cmd.has("aim_dir") and cmd.get("aim_dir") != null:
 				var aim: Vector2 = cmd.get("aim_dir")
-				var pw: float = float(cmd.get("throw_power", 0.5))
+				# W2 鼠标引导朝向：持续语义（每次上行都更新 facing，与单机 update_aim_from_mouse 同字段）
 				if aim.length() > 0.01:
+					pl.facing_direction = aim.normalized()
+				var pw: float = float(cmd.get("throw_power", 0.0))
+				if float(pw) > 0.0 and bm != null:
 					bm.call("apply_remote_throw", pl, aim.normalized(), pw)
 					remote_throws += 1
-				cmd.erase("aim_dir")   # 只触发一次（边沿语义）
+				cmd.erase("aim_dir")   # 投球意图只触发一次；朝向随每包持续更新
 
 ## ── S5-2 guest 快照驱动渲染（副本模式：本地节点被快照按序钉位）──
 var latest_snap: Dictionary = {}
@@ -194,6 +204,12 @@ func apply_snapshot_to_scene(delta: float) -> void:
 		if pl != null and is_instance_valid(pl):
 			pl.global_position = Vector2(float(pos[0]), float(pos[1]))
 			pl.velocity = Vector2.ZERO
+			var fc: Array = rec.get("facing", [])
+			if fc.size() == 2:
+				pl.facing_direction = Vector2(float(fc[0]), float(fc[1]))
+			var en: float = float(rec.get("energy", -1.0))
+			if en >= 0.0:
+				pl.set("spirit_energy", en)
 	apply_guest(GameManager, latest_snap)   # 工单01 主人实测反馈：guest 比分/阶段/计时跟随 host 快照
 	var all2: Array = bm.team_a_players + bm.team_b_players
 	if all2.size() > 1 and players.size() > 1:

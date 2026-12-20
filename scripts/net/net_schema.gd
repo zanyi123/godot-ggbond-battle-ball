@@ -114,11 +114,12 @@ static func decode_msg(bytes: PackedByteArray) -> Dictionary:
 ##   op(op_id,params)（params=A 类 host 判定键照抄，逐键映射见操控域回签二）
 ## key_events[]：横切离散键 {key:"space|E|T|Q|A|D|hold", phase:"pressed|released"}（回签补充①）
 ## cancel：右键取消横切，**优先级最高**（回签补充②）
-static func make_input_command(peer_id: int, frame: int, move: Vector2, skill_slot: int, target_id: int, control_events: Array = [], key_events: Array = [], cancel: bool = false) -> Dictionary:
+static func make_input_command(peer_id: int, frame: int, move: Vector2, skill_slot: int, target_id: int, control_events: Array = [], key_events: Array = [], cancel: bool = false, aim: Vector2 = Vector2.ZERO) -> Dictionary:
 	return {
 		"peer_id": peer_id,
 		"frame": frame,
 		"move": move,
+		"aim": aim,
 		"skill_slot": skill_slot,
 		"target_id": target_id,
 		"control_events": control_events,

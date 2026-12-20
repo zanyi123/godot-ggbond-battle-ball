@@ -53,7 +53,7 @@ func _run() -> void:
 
 	# ===== E 引用扫描（F1/F4） =====
 	var refs: Array = Validator.referenced_templates()
-	_assert("E1: 现库引用扫描（F2 后：fenny_2/3 挂 gold_op_select=引用×2）", refs.count("gold_op_select") == 2 and refs.size() == 2)
+	_assert("E1: 现库引用扫描（F2 后：fenny_2/3 挂 gold_op_select；其它窗口并行引用不锁总数）", refs.count("gold_op_select") == 2)
 	var refs2: Array = Validator.referenced_templates({"skills": [{"id": "a", "control_template": "ctl_x"}, {"id": "b"}, {"id": "c", "control_template": "ctl_x"}]})
 	_assert("E2: 注入引用解析（引用集去重计数）", refs2.size() == 2 and refs2.has("ctl_x"))
 
