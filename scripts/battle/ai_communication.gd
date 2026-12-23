@@ -269,6 +269,9 @@ func evaluate_ai_messages(delta: float) -> void:
 	"""每帧调用，评估所有AI球员是否需要发送消息"""
 	if not ai_manager or not ball_node:
 		return
+	# 31号工单：新内核 active 时旧自动消息旁路（避免旧随机流/旧系数与新协同并发）
+	if ai_manager.has_method("is_ai_v2_active") and ai_manager.is_ai_v2_active():
+		return
 
 	for ap in ai_manager.ai_players:
 		if not ai_manager._is_valid(ap):

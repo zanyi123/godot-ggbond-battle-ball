@@ -1,0 +1,28 @@
+{
+	"schema_version": 1,
+	"coordinator_period_ticks": 6,
+	"skill_eval_period_ticks": 6,
+	"motor_retarget_ticks": 6,
+	"max_belief_age_ticks": 90,
+	"task_ttl_ticks": 36,
+	"cast_backoff_ticks": 6,
+	"max_skill_candidates": 48,
+	"max_position_samples": 12,
+	"nav_cell_size": 20,
+	"nav_max_expansions": 1024,
+	"min_cast_advantage": 0.02,
+	"switch_hysteresis": 0.08,
+	"tie_epsilon": 0.000001,
+	"skill_max_horizon_ticks": 180,
+	"min_action_interval_ticks": 6,
+	"weights": {
+		"expected_score": 1.0,
+		"hp_balance": 0.5,
+		"field_control": 0.25,
+		"tempo_control": 0.15,
+		"resource_energy": 0.01,
+		"cooldown_future": 0.02,
+		"risk_penalty": 0.20,
+		"information": 0.05
+	}
+}

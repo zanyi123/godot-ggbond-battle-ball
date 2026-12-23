@@ -22,6 +22,32 @@ var ball_node: Area2D
 var match_stats: Node = null
 var spirit_ai_mgr: Node = null
 
+## 31号工单：分层智能体内核独立开关（默认关；关闭时不创建/不调用 runtime，旧 AI 原样）
+const AI31Contracts = preload("res://scripts/battle/ai_core/ai_contracts.gd")
+var _ai31_runtime = null
+var _ai31_switches: Dictionary = {"enabled": false, "shadow_only": true}
+var _ai31_switch_check_frame: int = -999999
+
+func _refresh_ai31_runtime(force: bool = false) -> void:
+	var frame: int = Engine.get_physics_frames()
+	if not force and absi(frame - _ai31_switch_check_frame) < 30:
+		return
+	_ai31_switch_check_frame = frame
+	var sw: Dictionary = AI31Contracts.load_switches()
+	_ai31_switches = sw
+	if bool(sw.get("enabled", false)) and _ai31_runtime == null:
+		_ai31_runtime = load("res://scripts/battle/ai_core/agent_runtime.gd").new()
+		_ai31_runtime.initialize(self)
+
+func is_ai_v2_active() -> bool:
+	return _ai31_runtime != null and _ai31_runtime.is_active()
+
+func is_ai_v2_shadow() -> bool:
+	return _ai31_runtime != null and _ai31_runtime.is_shadow()
+
+func get_ai31_runtime():
+	return _ai31_runtime
+
 enum State {
 	IDLE,
 	CHASE_BALL,
@@ -105,6 +131,7 @@ func initialize(battle_mgr: Node2D, input_mgr: Node) -> void:
 	add_child(spirit_ai_mgr)
 	
 	call_deferred("_deferred_init_spirit_ai")
+	_refresh_ai31_runtime(true)
 	
 	print("[AI] 初始化完成")
 
@@ -121,6 +148,16 @@ func refresh_spirit_ai_skills() -> void:
 func _physics_process(delta: float) -> void:
 	if not battle_manager:
 		return
+	# 31号工单：独立总开关。仅 active 时接管（旧循环本次直接返回）；
+	# shadow 只读计算后继续旧路；off 时 runtime 为空，不触碰任何随机流/状态。
+	_refresh_ai31_runtime()
+	if _ai31_runtime != null and bool(_ai31_switches.get("enabled", false)):
+		_ai31_runtime.set_switches(_ai31_switches)
+		if _ai31_runtime.is_active():
+			_ai31_runtime.step(delta)
+			return
+		elif _ai31_runtime.is_shadow():
+			_ai31_runtime.shadow_step(delta)
 	if not battle_manager.match_started:
 		return
 
