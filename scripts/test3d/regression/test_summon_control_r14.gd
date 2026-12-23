@@ -69,6 +69,7 @@ func _run() -> void:
 	_assert(bool(ball2.get("_flying")) and str(ball2.get("_order").get("mode", "")) == "explode", "R2a: 白球 order_move_to=出击语义（飞向点）")
 
 	# ===== R1：MARKING 确认桥 =====
+	mgr.reset_white_ball_command_cooldowns()  # 新独立用例：上一颗白球已下令，重置2秒球员调用冷却
 	var ssm: Node = SsmScript.new()
 	host.add_child(ssm)
 	await process_frame
@@ -192,6 +193,7 @@ func _run() -> void:
 	_assert(absf(def_b4.global_position.x - dx0) < 0.01, "S10: mark 通道拒轴速（过滤在实体侧）")
 	# MARK 挂起订单：无球时挂起→生成后 poll 补下发
 	(player.get("summons") as Array).clear()
+	mgr.reset_white_ball_command_cooldowns()  # 独立挂起补发用例：隔离前序白球下令冷却
 	ssm._pending_mark[player.get_instance_id()] = {"pos": Vector2(777, 55), "until": Time.get_ticks_msec() + 1500}
 	var late_ball: Node2D = mgr.spawn("fenny_magic_ball_att", player.get_instance_id(), Vector2(100, 100), {"owner_ref": player})
 	ssm.poll_pending_mark(player.get_instance_id())
@@ -252,6 +254,7 @@ func _run() -> void:
 	var auto_r: bool = ssm2.on_skill_key_pressed(player.get_instance_id(), 0)
 	_assert(not auto_r and ssm2.get_operator_substate(player.get_instance_id()) == "MARKING", "S11③: 白球-守按键=进指挥态（不生成不施放）")
 	# ④两段指挥：点球选中→点敌出击（攻球=爆炸可断言）
+	mgr.reset_white_ball_command_cooldowns()  # 独立MARK指挥用例：隔离前序白球下令冷却
 	ssm2.setup_player_skills(player.get_instance_id(), ["fenny_2"] as Array[String])
 	ssm2.on_skill_key_pressed(player.get_instance_id(), 0)
 	var my_ball: Node2D = mgr.spawn("fenny_magic_ball_att", player.get_instance_id(), Vector2(520, 200), {"owner_ref": player})  # 贴近目标=短飞行段

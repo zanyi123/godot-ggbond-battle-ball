@@ -62,8 +62,17 @@ func _build_hitbox(spec: String) -> void:
 	add_child(cs)
 
 
-func issue_order_at(click_world: Vector2) -> void:
+func issue_order_at(click_world: Vector2, commander: Node = null) -> bool:
 	var mode := str(_tdef.get("on_ball", {}).get("mode", ""))
+	var actor: Node = commander if commander != null and is_instance_valid(commander) else _resolve_commander()
+	# 白球调用限制（球员个体账本，攻击/道具同冷却）：调用成功起 2 秒内该球员不能再调用任一颗白球。
+	# 冷却被拒=命令不生效、球留在场内原状态；鲨鱼/非白球实体不在此限制。
+	if str(_tdef.get("kind", "")) == "magic_ball":
+		if _mgr != null and is_instance_valid(actor) and _mgr.has_method("can_call_white_ball"):
+			if not bool(_mgr.can_call_white_ball(actor)):
+				var left: float = float(_mgr.get_white_ball_command_cooldown_left(actor))
+				print("[Summon] 白球调用冷却中(剩余%.2fs): 球主=%s" % [left, _owner_name()])
+				return false
 	if mode == "carry_with_ball":
 		var enemy := _nearest_char_near(click_world, 150.0, true)
 		_order = {"mode": "explode", "target": enemy.global_position if enemy != null else click_world}
@@ -76,12 +85,34 @@ func issue_order_at(click_world: Vector2) -> void:
 	# 34号S8 取证打印（主人令"基于证据真实性查清根源"）：出击必须带球主与类型——
 	# 历史日志出击无归属字段，无法对账"AI 指挥链抓的是谁的球"（主人手动场盲区实锤）
 	# 注意 Object.get 仅 1 参（四陷阱 #1）：单参取值+判空守卫
-	var _dbg_owner := "无主"
-	if owner_ref != null and is_instance_valid(owner_ref):
-		var _cd = owner_ref.get("char_data")
-		if _cd != null and (_cd as Dictionary).has("name"):
-			_dbg_owner = str((_cd as Dictionary)["name"])
+	var _dbg_owner := _owner_name()
+	# 下令成功即记该球员的 2 秒调用冷却（同球员任意攻击/道具白球共享）
+	if str(_tdef.get("kind", "")) == "magic_ball" and _mgr != null and is_instance_valid(actor) and _mgr.has_method("mark_white_ball_called"):
+		_mgr.mark_white_ball_called(actor)
 	print("[Summon] 🎯 出击: %s → %s（球主=%s type=%s id=%d）" % [str(_tdef.get("on_ball", {}).get("mode", "")), str(_order.get("target", "")), _dbg_owner, str(_tdef.get("type_id", "")), get_instance_id()])
+	return true
+
+
+## 调用者归属：AI 通道显式传 caster；人类点击由实体从战斗管理器当前受控球员解析（可指挥队友名下白球）。
+## 找不到受控者/测试桩无 input_mgr 时回退球主，保持既有直接 API 语义。
+func _resolve_commander() -> Node:
+	if not is_instance_valid(owner_ref):
+		return null
+	var bm: Node = _mgr.get_parent() if _mgr != null and _mgr.get_parent() != null else null
+	if bm != null:
+		var inm = bm.get("input_mgr")
+		var ctrl = inm.get("controlled_player") if inm != null else null
+		if ctrl != null and is_instance_valid(ctrl) and ctrl is Node and str(ctrl.get("team")) == str(owner_ref.get("team")):
+			return ctrl
+	return owner_ref
+
+
+func _owner_name() -> String:
+	if owner_ref != null and is_instance_valid(owner_ref):
+		var cd = owner_ref.get("char_data")
+		if cd != null and (cd as Dictionary).has("name"):
+			return str((cd as Dictionary)["name"])
+	return "无主"
 
 
 ## 27-R2（19A S5 拼图）：召唤体移动指令——操1 项7 SUMMONING/子态确认桥统一入口

@@ -538,6 +538,99 @@ func _run() -> void:
 	pa1.set("spirit_energy", pa1.get("max_spirit_energy"))
 	rt._models.erase("skill_雷火_3")
 	comm.v2_messages.clear()
+	# D28-D32 白球球员个体 2 秒调用冷却 / 攻击与道具共享 / AI 节流 / fenny_1 不叠补充器
+	var sm_wb = _bm.get_node_or_null("SummonManager")
+	_check(sm_wb != null, "D28a 真实场景存在 SummonManager（白球调用冷却账本宿主）")
+	if sm_wb != null:
+		sm_wb.reset_white_ball_command_cooldowns()
+		sm_wb.set("_elapsed_game_time", 0.0)
+		sm_wb.stop_auto_spawner(pa0.get_instance_id(), "fenny_magic_ball_att")
+		sm_wb.stop_auto_spawner(pa1.get_instance_id(), "fenny_magic_ball_att")
+		for q in allp:
+			q.set("is_defeated", false)
+			q.set("is_penalized", false)
+			q.set("is_carrying_ball", false)
+			q.set("spirit_energy", q.get("max_spirit_energy"))
+			q.velocity = Vector2.ZERO
+		var pa0_sum_before: int = (pa0.get("summons") as Array).size()
+		var pa1_sum_before: int = (pa1.get("summons") as Array).size()
+		var wb_a1 = sm_wb.spawn("fenny_magic_ball_att", pa0.get_instance_id(), Vector2(-240, -180), {"owner_ref": pa0})
+		var wb_a2 = sm_wb.spawn("fenny_magic_ball_att", pa0.get_instance_id(), Vector2(-240, -160), {"owner_ref": pa0})
+		var wb_d1 = sm_wb.spawn("fenny_magic_ball_def", pa0.get_instance_id(), Vector2(-240, -140), {"owner_ref": pa0})
+		var wb_b1 = sm_wb.spawn("fenny_magic_ball_att", pa1.get_instance_id(), Vector2(-200, -180), {"owner_ref": pa1})
+		var wb_b2 = sm_wb.spawn("fenny_magic_ball_att", pa1.get_instance_id(), Vector2(-200, -160), {"owner_ref": pa1})
+		var wb_b3 = sm_wb.spawn("fenny_magic_ball_att", pa1.get_instance_id(), Vector2(-200, -140), {"owner_ref": pa1})
+		_check(wb_a1 != null and wb_a2 != null and wb_d1 != null and wb_b1 != null and wb_b2 != null and wb_b3 != null, "D28b 测试用攻/道白球实体真实生成")
+		var ok_first: bool = wb_a1.issue_order_at(Vector2(120, 0)) if wb_a1 != null else false
+		var blocked_same_attack: bool = wb_a2.issue_order_at(Vector2(120, 0)) if wb_a2 != null else true
+		var blocked_same_item: bool = wb_d1.issue_order_at(Vector2(-300, 0)) if wb_d1 != null else true
+		var allowed_other_player: bool = wb_b1.issue_order_at(Vector2(120, 0)) if wb_b1 != null else false
+		_check(ok_first and not blocked_same_attack and not blocked_same_item and allowed_other_player, "D28c 同一球员攻/道白球共享2秒调用冷却，冷却中另一颗被拒，另一球员独立可调用")
+		_check(absf(sm_wb.get_white_ball_command_cooldown_left(pa0) - 2.0) < 0.01 and absf(sm_wb.get_white_ball_command_cooldown_left(pa1) - 2.0) < 0.01, "D29a 调用成功后冷却读数=2.00秒（球员个体）")
+		sm_wb.advance_white_ball_clock(1.99)
+		var still_blocked: bool = not wb_a2.issue_order_at(Vector2(120, 0)) if wb_a2 != null else false
+		sm_wb.advance_white_ball_clock(0.01)
+		var now_attack_ok: bool = wb_a2.issue_order_at(Vector2(120, 0)) if wb_a2 != null else false
+		_check(still_blocked and now_attack_ok and not sm_wb.can_call_white_ball(pa0), "D29b 1.99秒仍拒、满2.00秒放行；本次调用重新起算冷却")
+		sm_wb.advance_white_ball_clock(2.01)
+		var now_item_ok: bool = wb_d1.issue_order_at(Vector2(-300, 0)) if wb_d1 != null else false
+		_check(now_item_ok, "D29c 2秒后同一球员的道具白球也可调用（冷却为球员共享而非单球永久锁）")
+		var InputSrc: GDScript = load("res://scripts/battle/spirit_ai/ai_input_source.gd")
+		var ai_act1: String = InputSrc.tick_summon_commands(pa1)
+		var ai_act2: String = InputSrc.tick_summon_commands(pa1)
+		sm_wb.advance_white_ball_clock(2.01)
+		var ai_act3: String = InputSrc.tick_summon_commands(pa1)
+		_check(ai_act1 == "ai_attack_order" and ai_act2 == "white_ball_cooldown" and ai_act3 == "ai_attack_order", "D30 旧AI白球指挥链消费同一球员冷却：先出手→冷却中返回white_ball_cooldown不刷指挥→2秒后再出手")
+		sm_wb.stop_auto_spawner(pa0.get_instance_id(), "fenny_magic_ball_att")
+		sm_wb.register_auto_spawner(pa0.get_instance_id(), "fenny_magic_ball_att", 5.0, {"owner_ref": pa0, "summon_type": "fenny_magic_ball_att", "count": 1})
+		sm_wb.register_auto_spawner(pa0.get_instance_id(), "fenny_magic_ball_att", 5.0, {"owner_ref": pa0, "summon_type": "fenny_magic_ball_att", "count": 1})
+		var same_spawner_count := 0
+		for sp_a in sm_wb.get("_auto_spawners"):
+			if int(sp_a.get("owner_id", -1)) == pa0.get_instance_id() and str(sp_a.get("type_id", "")) == "fenny_magic_ball_att":
+				same_spawner_count += 1
+		_check(same_spawner_count == 1, "D31 register_auto_spawner同球员同类型幂等：重复登记不叠第二个5秒生成器")
+		sm_wb.stop_auto_spawner(pa0.get_instance_id(), "fenny_magic_ball_att")
+		# fenny_1 在已有白球上限强化/生成器生效时不重复投资（AI评分层闸）
+		var eq_fenny_save: Array = pa0.get("equipped_skills").duplicate()
+		var eq_fenny: Array = pa0.get("equipped_skills")
+		eq_fenny.clear()
+		eq_fenny.append("fenny_1")
+		var model_f1: Dictionary = rt._model_of("fenny_1")
+		var CatScript: GDScript = load("res://scripts/battle/ai_core/skill_catalog.gd")
+		var castab_f1: Dictionary = CatScript.get_castability(pa0, "fenny_1", rt.spirit_system, model_f1)
+		var f1_score_open: float = float(rt._score_skill("a0", pa0, model_f1, castab_f1, false).get("value", 0.0))
+		var restores_before: Array = (sm_wb.get("_limit_restores") as Array).duplicate(true)
+		(sm_wb.get("_limit_restores") as Array).append({"type_id": "fenny_magic_ball_att", "old_limit": 6, "frames_left": 100})
+		var f1_score_while_active: float = float(rt._score_skill("a0", pa0, model_f1, castab_f1, false).get("value", 0.0))
+		sm_wb.set("_limit_restores", restores_before)
+		_check(bool(castab_f1.get("ok", false)) and f1_score_open > 0.0 and f1_score_while_active <= 0.0, "D32 fenny_1上限强化未生效时才估值，生效中不重复评分投资")
+		eq_fenny.clear()
+		for sid_f in eq_fenny_save:
+			eq_fenny.append(sid_f)
+		rt._models.erase("fenny_1")
+		for wb_ent in [wb_a1, wb_a2, wb_d1, wb_b1, wb_b2, wb_b3]:
+			if wb_ent != null and is_instance_valid(wb_ent):
+				sm_wb.despawn(wb_ent, "test_cleanup")
+		sm_wb.reset_white_ball_command_cooldowns()
+		sm_wb.set("_elapsed_game_time", 0.0)
+		# 清理测试期间生成的其余白球引用，确认不残留球员召唤登记
+		for owner_p in [pa0, pa1]:
+			for s in (owner_p.get("summons") as Array).duplicate():
+				if s != null and is_instance_valid(s):
+					sm_wb.despawn(s, "test_cleanup")
+		_check((pa0.get("summons") as Array).size() == pa0_sum_before and (pa1.get("summons") as Array).size() == pa1_sum_before, "D33 测试白球清理不残留球员召唤登记")
+		# D34 人类跨球员球池：当前受控球员指挥队友名下白球时，2秒冷却记在调用者身上而非球主
+		sm_wb.reset_white_ball_command_cooldowns()
+		_bm.input_mgr.set_controlled_player(pa0)
+		var wb_team_ball = sm_wb.spawn("fenny_magic_ball_att", pa1.get_instance_id(), Vector2(-180, -160), {"owner_ref": pa1})
+		var team_cmd_ok: bool = wb_team_ball.issue_order_at(Vector2(120, 0)) if wb_team_ball != null else false
+		var caller_locked: bool = not sm_wb.can_call_white_ball(pa0)
+		var owner_free: bool = sm_wb.can_call_white_ball(pa1)
+		_check(team_cmd_ok and caller_locked and owner_free, "D34 人类受控球员A0指挥队友A1名下白球→冷却记在调用者A0，球主A1不背账")
+		_bm.input_mgr.set_controlled_player(old_ctrl2)
+		if wb_team_ball != null and is_instance_valid(wb_team_ball):
+			sm_wb.despawn(wb_team_ball, "test_cleanup")
+		sm_wb.reset_white_ball_command_cooldowns()
 	# 关闭：恢复旧SIPhysics/ provider清理，runtime不再接管
 	rt.set_switches({"schema_version": 1, "enabled": false, "shadow_only": true})
 	_check(not rt.is_active() and not rt.is_shadow(), "R14 off后不再接管")

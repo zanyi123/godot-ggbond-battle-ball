@@ -197,6 +197,7 @@ func _run() -> void:
 	ai_def.set("lifespan_left", 999.0)
 	ai_def.set("_tdef", {"kind": "magic_ball", "controllable": "steer", "on_ball": {"mode": "grant_item", "item_pool": ["fenny_potion"]}})
 	b_caster.set("stamina", 30.0)
+	mgr.reset_white_ball_command_cooldowns()  # 独立用例：隔离上一颗攻球调用的球员2秒冷却
 	var act3: String = AIInput.tick_summon_commands(ai_caster)
 	_assert(act3 == "ai_supply_order" and bool(ai_def.get("_flying")), "S4: AI 守球=补给指挥（残血队友）")
 	print("\n========== 结果: %d/%d PASS ==========" % [_pass, _pass + _fail])

@@ -188,6 +188,12 @@ static func tick_summon_commands(caster: Node) -> String:
 		var tdef: Dictionary = s.get("_tdef") if s.get("_tdef") != null else {}
 		if str(tdef.get("kind", "")) != "magic_ball":
 			continue  # 鲨鱼=自主行为+触碰既有（非本链）
+		# 球员个体 2 秒白球调用冷却：由召唤管理器统一记账（攻击/道具共享）；冷却内不反复试图下令/不刷拒绝日志。
+		var mgr = s.get("_mgr")
+		var owner_ref = s.get("owner_ref")
+		if mgr != null and is_instance_valid(mgr) and is_instance_valid(owner_ref) and mgr.has_method("can_call_white_ball"):
+			if not bool(mgr.can_call_white_ball(owner_ref)):
+				return "white_ball_cooldown"
 		var mode := str(tdef.get("on_ball", {}).get("mode", ""))
 		if mode == "carry_with_ball":
 			# 进攻：选最优敌（离球最近且存活）→指挥飞向其位置→飞抵触碰爆炸
@@ -201,7 +207,7 @@ static func tick_summon_commands(caster: Node) -> String:
 					best_d = d
 					best = e
 			if best != null:
-				s.issue_order_at(best.global_position)
+				s.issue_order_at(best.global_position, caster)
 				print("[AI] ⚪ 攻球指挥: → %s" % str(best.char_data.get("name", "?")) if best.get("char_data") != null else "[AI] ⚪ 攻球指挥: → 最近敌")
 				return "ai_attack_order"
 		elif mode == "grant_item":
@@ -216,7 +222,7 @@ static func tick_summon_commands(caster: Node) -> String:
 					needy_ratio = ratio
 					needy = m
 			if needy != null:
-				s.issue_order_at(needy.global_position)
+				s.issue_order_at(needy.global_position, caster)
 				print("[Summon] 🎁 AI 补球指挥: 飞向 %s 交付" % str(needy.char_data.get("name", "?")) if needy.get("char_data") != null else "[Summon] 🎁 AI 补球指挥")
 				return "ai_supply_order"
 	return "hold"

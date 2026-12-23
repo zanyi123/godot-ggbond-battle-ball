@@ -5,6 +5,7 @@ extends Node
 ## fail-closed：类型表缺失/字段非法→拒绝生成。
 
 const TYPES_PATH := "res://data/systems/summon/summon_types.json"
+const WHITE_BALL_COMMAND_COOLDOWN_S := 2.0
 
 var _types: Dictionary = {}                 # type_id -> 类型定义
 var _limits: Dictionary = {}                # type_id -> 上限（未设=类型表 active_limit，缺省 6）
@@ -14,11 +15,47 @@ var _limit_restores: Array = []             # [{type_id, old_limit, frames_left}
 var _empowers: Dictionary = {}              # owner_id -> {config: Dictionary, left: int, frames_left: float}（芬尼#4 强化态）
 var _content_rot: int = 0                   # 35号S2a：守球内容物定装轮转计数（确定性，禁 randf）
 var _frame_acc: int = 0                     # 固定步长帧计数（确定性时钟）
+var _elapsed_game_time: float = 0.0         # 游戏内确定性时钟（秒；只随物理步进累加）
+var _white_ball_ready_at: Dictionary = {}   # owner instance id -> 下次可调用白球的游戏时间
 
 
 func _ready() -> void:
 	add_to_group("summon_managers")
 	_load_types()
+
+
+## 白球调用冷却：按施法者个体共享（攻击/道具白球同账），固定在召唤指挥口校验。
+## 时钟走物理步进 delta（加速时仍是 2 秒游戏时间）；不读墙钟/随机流。
+func advance_white_ball_clock(delta: float) -> void:
+	if delta > 0.0:
+		_elapsed_game_time += delta
+
+
+func get_white_ball_clock() -> float:
+	return _elapsed_game_time
+
+
+func get_white_ball_command_cooldown_left(owner: Node) -> float:
+	if owner == null or not is_instance_valid(owner):
+		return 0.0
+	var key: int = owner.get_instance_id()
+	if not _white_ball_ready_at.has(key):
+		return 0.0
+	return maxf(0.0, float(_white_ball_ready_at[key]) - _elapsed_game_time)
+
+
+func can_call_white_ball(owner: Node) -> bool:
+	return get_white_ball_command_cooldown_left(owner) <= 0.001
+
+
+func mark_white_ball_called(owner: Node) -> void:
+	if owner == null or not is_instance_valid(owner):
+		return
+	_white_ball_ready_at[owner.get_instance_id()] = _elapsed_game_time + WHITE_BALL_COMMAND_COOLDOWN_S
+
+
+func reset_white_ball_command_cooldowns() -> void:
+	_white_ball_ready_at.clear()
 
 
 func _load_types() -> void:
@@ -120,8 +157,16 @@ func set_active_limit(type_id: String, n: int) -> void:
 ## ===== 自动生成计时器（魔术无上限技"此后5秒/个自动无耗生成"；固定步长确定性）=====
 
 func register_auto_spawner(owner_id: int, type_id: String, interval_s: float = 5.0, params: Dictionary = {}) -> void:
+	# 幂等/防叠加：同一 owner 同一召唤类型只保留一个生成器；重复登记更新参数而非追加。
+	# 防 fenny_1 反复释放或与 fenny_2/3 基础补充器叠成多个 5 秒生成器（白球越打越快）。
+	for a in _auto_spawners:
+		if int(a.get("owner_id", -1)) == owner_id and str(a.get("type_id", "")) == type_id:
+			a["interval_frames"] = maxi(1, int(round(interval_s * 60.0)))
+			a["params"] = params.duplicate(true)
+			return
 	_auto_spawners.append({"owner_id": owner_id, "type_id": type_id,
-		"interval_frames": int(round(interval_s * 60.0)), "acc_frames": 0, "params": params})
+		"interval_frames": maxi(1, int(round(interval_s * 60.0))), "acc_frames": 0,
+		"params": params.duplicate(true)})
 	print("[Summon][dbg] 注册补充器: type=%s owner=%d 总数=%d" % [type_id, owner_id, _auto_spawners.size()])
 
 
@@ -169,6 +214,7 @@ func register_empower(owner_id: int, config: Dictionary, count: int, duration_s:
 
 
 func _physics_process(delta: float) -> void:
+	advance_white_ball_clock(delta)
 	_frame_acc += 1
 	if _frame_acc % 300 == 0:
 		print("[Summon][dbg] tick300: frame=%d spawners=%d live=%d" % [_frame_acc, _auto_spawners.size(), _live.size()])

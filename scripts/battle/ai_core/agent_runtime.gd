@@ -1463,6 +1463,16 @@ func _score_skill(slot: String, p: Node, model: Dictionary, castab: Dictionary, 
 						else:
 							continue
 					"summon_limit_up":
+						# 魔术无上限持续期内不重复投资（重复放会叠多个限时账本/重复登记补充器）；
+						# 召唤管理器注册口也已幂等去重，这里是 AI 决策层的第一道闸。
+						var limit_buff_active := false
+						var limit_ledgers: Array = sm.get("_limit_restores") if sm.get("_limit_restores") is Array else []
+						for lr in limit_ledgers:
+							if lr is Dictionary and str((lr as Dictionary).get("type_id", "")).begins_with("fenny_magic_ball_"):
+								limit_buff_active = true
+								break
+						if limit_buff_active:
+							continue
 						var balls_have: int = 0
 						for ent in owned:
 							if ent != null and is_instance_valid(ent) and str(ent.get("summon_type")).contains("fenny_magic_ball"):
