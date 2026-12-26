@@ -12,10 +12,23 @@ const Ranger = preload("res://scripts/systems/origin/ranger.gd")
 
 const SKY_SHADER := preload("res://scripts/venue/shaders/venue_sky.gdshader")
 const PLANET_SHADER := preload("res://scripts/venue/shaders/venue_planet.gdshader")
+const PLANET_CLOUDS_SHADER := preload("res://scripts/venue/shaders/venue_planet_clouds.gdshader")
+const ATMOSPHERE_SHADER := preload("res://scripts/venue/shaders/venue_atmosphere.gdshader")
 const CLOUDS_SHADER := preload("res://scripts/venue/shaders/venue_clouds.gdshader")
 const TURF_SHADER := preload("res://scripts/venue/shaders/venue_turf.gdshader")
 const BOUNDARY_SHADER := preload("res://scripts/venue/shaders/venue_boundary.gdshader")
 const FONT_PATH := "res://assets/ui/fonts/NotoSansSC-VF.ttf"
+const SPACE_DIR := "res://assets/venue/space/"
+
+## 远景分层行星（2026-12-25）：表面高模球 + 独立云壳 + 独立大气壳
+const PLANET_RADIUS := 4400.0
+const PLANET_TILT_DEG := Vector3(-135.0, 0.0, -120.0)  # 开场朝向：让可见天区露出海陆/山地/极冰/云系（球体世界光照不变）
+const PLANET_POSITION := Vector3(-3450.0, -1780.0, -7600.0)
+const PLANET_SPIN_SPEED := 0.0045         # rad/s，约 23 分钟一圈（微转，避免热闹行星几秒换脸）
+const PLANET_CLOUD_SPIN_SPEED := 0.0105   # rad/s，云壳比地表快约 2.3 倍（约 0.6°/s 云系漂移）
+const PLANET_CLOUD_DRIFT := 0.0008        # 云图绕 Y 缓慢漂移 rad/s（地表云影 & 云壳共用；方向空间无 UV 接缝）
+const PLANET_INITIAL_SPIN := 0.0          # 上项欧拉角已把海陆/极冰朝向可见天区；自转从此初相起步
+const PLANET_INITIAL_CLOUD_SPIN := 0.5235988  # 30°：可见区约 32% 云量、云隙透出大陆与极冰
 
 const RANGER_NAMES := ["林源", "石岳", "伊斯克拉", "霜见", "清鸢"]
 const RANGER_COLORS := [Color(1.0, 0.82, 0.40), Color(1.0, 0.64, 0.38), Color(1.0, 0.35, 0.18), Color(0.55, 0.91, 1.0), Color(0.61, 1.0, 0.60)]
@@ -26,6 +39,13 @@ const PITCH_MIN := 0.04
 const PITCH_MAX := 0.82
 const DIST_MIN := 240.0
 const DIST_MAX := 1150.0
+const FLOOR_GRAY_COLOR := Color(0.46, 0.46, 0.46)
+
+## 运行模式：PREVIEW=观览（默认，自由操控 Ranger）；MATCH=正式比赛引用（只做视觉层，规则交给 2D field_zone）
+enum RuntimeMode { PREVIEW = 0, MATCH = 1 }
+var runtime_mode: int = RuntimeMode.PREVIEW
+var _rules_ref: Node = null
+var _rules_probe: Node = null
 
 # 六元素 · 六座源能碑（对齐 v5 §9.2：神力/泯灭/雷火/巨木/艮土/玄冰）
 var ELEMENTS := [
@@ -54,6 +74,20 @@ var _mat_metal: StandardMaterial3D
 var _mat_ivory: StandardMaterial3D
 var _mat_line: StandardMaterial3D
 var _mat_shadow_base: StandardMaterial3D
+var _mat_floor_gray: StandardMaterial3D
+var _space_textures: Array = []
+
+# 远景行星栈
+var _planet_rig: Node3D
+var _planet_surface: MeshInstance3D
+var _planet_clouds: MeshInstance3D
+var _planet_atmo: MeshInstance3D
+var _planet_surface_mat: ShaderMaterial
+var _planet_clouds_mat: ShaderMaterial
+var _planet_atmo_mat: ShaderMaterial
+var _planet_spin: float = 0.0
+var _planet_cloud_spin: float = 0.0
+var _sun_dir_global := Vector3(-0.40, 0.70, 0.60)
 
 # 角色与相机
 var _ranger: Node3D
@@ -70,6 +104,7 @@ var _walk_bounds := Rect2(-600.0, -360.0, 1200.0, 720.0)
 
 # HUD
 var _hud: Control
+var _hud_layer: CanvasLayer
 var _help_panel: PanelContainer
 var _char_label: Label
 var _pos_label: Label
@@ -78,6 +113,13 @@ var _pos_label: Label
 func _ready() -> void:
 	_rng.seed = 3021
 	_font = load(FONT_PATH)
+	# 观览行走范围与权威场地外框同源（留出角色边距）
+	_walk_bounds = Rect2(
+		-Zone.FIELD_WIDTH * 0.5 + 50.0,
+		-Zone.FIELD_HEIGHT * 0.5 + 30.0,
+		Zone.FIELD_WIDTH - 100.0,
+		Zone.FIELD_HEIGHT - 60.0
+	)
 	_world = Node3D.new()
 	_world.name = "World"
 	add_child(_world)
@@ -94,11 +136,14 @@ func _ready() -> void:
 	_build_debris_ring()
 	_build_light_spires()
 	_build_motes()
-	_spawn_ranger(0)
-	_build_camera()
-	_build_hud()
-	_update_camera(0.0)
-	print("[Venue] 恒源星火场就绪：白线 %d 段，球员 %d 名，元素碑 %d 座" % [_line_count, RANGER_NAMES.size(), ELEMENTS.size()])
+	if runtime_mode == RuntimeMode.PREVIEW:
+		_spawn_ranger(0)
+		_build_camera()
+		_build_hud()
+		_update_camera(0.0)
+	print("[Venue] 恒源星火场就绪（%s）：白线 %d 段，球员 %d 名，元素碑 %d 座" % [
+		"比赛视觉层" if runtime_mode == RuntimeMode.MATCH else "观览",
+		_line_count, RANGER_NAMES.size(), ELEMENTS.size()])
 
 
 func _process(delta: float) -> void:
@@ -107,9 +152,16 @@ func _process(delta: float) -> void:
 	_update_motes(dt)
 	_update_spinners(dt)
 	_update_bobbers(dt)
+	_update_planet(dt)
 	_update_player(dt)
 	_update_camera(dt)
 	_update_hud()
+
+
+func _exit_tree() -> void:
+	if _rules_probe != null and is_instance_valid(_rules_probe):
+		_rules_probe.free()
+	_rules_probe = null
 
 
 # ════════════════════════════════════════════════════════════════
@@ -122,6 +174,10 @@ func _build_materials() -> void:
 	_mat_ivory = _std_mat(Color(0.78, 0.80, 0.82), 0.08, 0.55)
 	_mat_line = _std_mat(Color(0.985, 0.99, 1.0), 0.0, 0.42, Color(0.90, 0.95, 1.0), 0.38)
 	_mat_shadow_base = _std_mat(Color(0.07, 0.10, 0.14), 0.35, 0.52)
+	# ★ 2026-12-25：仅用于红圈所在的圆台顶面平台（半径 900 的白线外广场）；中性灰、无 shader/无高光
+	_mat_floor_gray = _std_mat(FLOOR_GRAY_COLOR, 0.0, 1.0)
+	_mat_floor_gray.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	_mat_floor_gray.metallic_specular = 0.0
 
 
 func _std_mat(albedo: Color, metallic: float, roughness: float, emission: Color = Color.BLACK, energy: float = 0.0) -> StandardMaterial3D:
@@ -224,6 +280,32 @@ func _label3d(text: String, pos: Vector3, size: int, pixel: float, color: Color,
 # ════════════════════════════════════════════════════════════════
 # 环境 · 天空 · 光照
 # ════════════════════════════════════════════════════════════════
+func _load_loose_cube(res_path: String, face_size: int) -> Cubemap:
+	# 自产贴图以 3×2 图集 PNG 交付（上行 +X,-X,+Y；下行 -Y,+Z,-Z）；运行时拆 6 面 → Cubemap。
+	# 直接读原图，不依赖 .import 缓存；Cubemap 采样按方向直接取纹理，无极点/经线 UV 接缝。
+	var abs_path := ProjectSettings.globalize_path(res_path)
+	var img := Image.new()
+	var err := img.load(abs_path)
+	if err != OK:
+		push_error("[Venue] 太空 Cubemap 图集加载失败：%s (err=%d)" % [res_path, err])
+		return null
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var faces: Array[Image] = []
+	for fi in 6:
+		var face := img.get_region(Rect2i((fi % 3) * face_size, (fi / 3) * face_size, face_size, face_size))
+		face.generate_mipmaps()
+		faces.append(face)
+	var cube := Cubemap.new()
+	var cerr := cube.create_from_images(faces)
+	if cerr != OK:
+		push_error("[Venue] Cubemap 创建失败：%s (err=%d)" % [res_path, cerr])
+		return null
+	_space_textures.append(cube)
+	return cube
+
+
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	we.name = "VenueEnvironment"
@@ -231,6 +313,12 @@ func _build_environment() -> void:
 	var sky := Sky.new()
 	var sm := ShaderMaterial.new()
 	sm.shader = SKY_SHADER
+	var sky_cube := _load_loose_cube(SPACE_DIR + "space_starfield_cube.png", 1024)
+	if sky_cube != null:
+		sm.set_shader_parameter("star_cube", sky_cube)
+		sm.set_shader_parameter("star_strength", 0.85)
+		sm.set_shader_parameter("sky_drift", 0.00022)
+		sm.set_shader_parameter("twinkle_strength", 0.45)
 	sky.sky_material = sm
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	env.background_mode = Environment.BG_SKY
@@ -274,6 +362,7 @@ func _build_environment() -> void:
 	sun.directional_shadow_max_distance = 2400.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	_world.add_child(sun)
+	_sun_dir_global = sun.global_transform.basis.z.normalized()
 
 	# 补光：来自镜头侧上方（蓝白星大气漫反射），照亮角色背面与近景，避免逆光死黑
 	var fill := DirectionalLight3D.new()
@@ -286,23 +375,110 @@ func _build_environment() -> void:
 
 
 func _build_sky_body_planet() -> void:
-	# 远景蓝白星：程序化海洋/大陆/云带/大气辉光。放在左前方远处，作为地平弧背景。
-	var pm := SphereMesh.new()
-	pm.radius = 1.0
-	pm.height = 2.0
-	pm.radial_segments = 96
-	pm.rings = 48
-	var mat := ShaderMaterial.new()
-	mat.shader = PLANET_SHADER
-	var node := MeshInstance3D.new()
-	node.name = "BlueWhitePlanet"
-	node.mesh = pm
-	node.material_override = mat
-	node.position = Vector3(-3450.0, -1780.0, -7600.0)
-	node.scale = Vector3(4400.0, 4400.0, 4400.0)
-	node.rotation_degrees = Vector3(18.0, -28.0, -10.0)
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_world.add_child(node)
+	# 2026-12-25 二次返修（业内实时分层行星栈 + Cubemap 方向采样）：
+	# 表面 384×192 高模球 + 独立云层球壳(256×128) + 独立大气外晕球壳(192×96)，
+	# 贴图来自 tools/gen_venue_space_maps.py 自产 Cubemap 图集（albedo/height/clouds/masks）；
+	# 全部按球面方向采样，彻底消除等距柱状 UV 的极点楔形与 ±180° 经线接缝。
+	var albedo := _load_loose_cube(SPACE_DIR + "planet_albedo_cube.png", 1024)
+	var height := _load_loose_cube(SPACE_DIR + "planet_height_cube.png", 512)
+	var clouds := _load_loose_cube(SPACE_DIR + "planet_clouds_cube.png", 1024)
+	var masks := _load_loose_cube(SPACE_DIR + "planet_masks_cube.png", 512)
+
+	_planet_rig = Node3D.new()
+	_planet_rig.name = "BlueWhitePlanet"
+	_planet_rig.position = PLANET_POSITION
+	_planet_rig.rotation_degrees = PLANET_TILT_DEG
+	_world.add_child(_planet_rig)
+
+	# ── 表面球
+	var surf_mesh := SphereMesh.new()
+	surf_mesh.radius = 1.0
+	surf_mesh.height = 2.0
+	surf_mesh.radial_segments = 384
+	surf_mesh.rings = 192
+	_planet_surface_mat = ShaderMaterial.new()
+	_planet_surface_mat.shader = PLANET_SHADER
+	_planet_surface_mat.set_shader_parameter("sun_dir", _sun_dir_global)
+	_planet_surface_mat.set_shader_parameter("cloud_drift", PLANET_CLOUD_DRIFT)
+	_planet_surface_mat.set_shader_parameter("cloud_shadow_strength", 0.60)
+	_planet_surface_mat.set_shader_parameter("relief_strength", 3.6)
+	_planet_surface_mat.set_shader_parameter("ocean_glint", 0.90)
+	_planet_surface_mat.set_shader_parameter("night_light_intensity", 0.85)
+	_planet_surface_mat.set_shader_parameter("aurora_intensity", 0.32)
+	if albedo != null:
+		_planet_surface_mat.set_shader_parameter("albedo_cube", albedo)
+	if height != null:
+		_planet_surface_mat.set_shader_parameter("height_cube", height)
+	if clouds != null:
+		_planet_surface_mat.set_shader_parameter("cloud_cube", clouds)
+	if masks != null:
+		_planet_surface_mat.set_shader_parameter("mask_cube", masks)
+	_planet_surface = MeshInstance3D.new()
+	_planet_surface.name = "BlueWhitePlanetSurface"
+	_planet_surface.mesh = surf_mesh
+	_planet_surface.material_override = _planet_surface_mat
+	_planet_surface.scale = Vector3.ONE * PLANET_RADIUS
+	_planet_surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_planet_rig.add_child(_planet_surface)
+
+	# ── 云层壳（略大于地表，独立旋转）
+	var cloud_mesh := SphereMesh.new()
+	cloud_mesh.radius = 1.0
+	cloud_mesh.height = 2.0
+	cloud_mesh.radial_segments = 256
+	cloud_mesh.rings = 128
+	_planet_clouds_mat = ShaderMaterial.new()
+	_planet_clouds_mat.shader = PLANET_CLOUDS_SHADER
+	_planet_clouds_mat.set_shader_parameter("sun_dir", _sun_dir_global)
+	_planet_clouds_mat.set_shader_parameter("cloud_drift", PLANET_CLOUD_DRIFT)
+	_planet_clouds_mat.set_shader_parameter("cloud_opacity", 0.92)
+	_planet_clouds_mat.set_shader_parameter("cloud_motion", 0.075)
+	if clouds != null:
+		_planet_clouds_mat.set_shader_parameter("cloud_cube", clouds)
+	_planet_clouds_mat.render_priority = 2
+	_planet_clouds = MeshInstance3D.new()
+	_planet_clouds.name = "BlueWhitePlanetClouds"
+	_planet_clouds.mesh = cloud_mesh
+	_planet_clouds.material_override = _planet_clouds_mat
+	_planet_clouds.scale = Vector3.ONE * PLANET_RADIUS * 1.008
+	_planet_clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_planet_rig.add_child(_planet_clouds)
+
+	# ── 大气外晕壳（加法 Fresnel/晨昏散射）
+	var atmo_mesh := SphereMesh.new()
+	atmo_mesh.radius = 1.0
+	atmo_mesh.height = 2.0
+	atmo_mesh.radial_segments = 192
+	atmo_mesh.rings = 96
+	_planet_atmo_mat = ShaderMaterial.new()
+	_planet_atmo_mat.shader = ATMOSPHERE_SHADER
+	_planet_atmo_mat.set_shader_parameter("sun_dir", _sun_dir_global)
+	_planet_atmo_mat.set_shader_parameter("intensity", 1.0)
+	_planet_atmo_mat.set_shader_parameter("rim_power", 3.4)
+	_planet_atmo_mat.render_priority = 3
+	_planet_atmo = MeshInstance3D.new()
+	_planet_atmo.name = "BlueWhiteAtmosphere"
+	_planet_atmo.mesh = atmo_mesh
+	_planet_atmo.material_override = _planet_atmo_mat
+	_planet_atmo.scale = Vector3.ONE * PLANET_RADIUS * 1.052
+	_planet_atmo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_planet_rig.add_child(_planet_atmo)
+	_planet_spin = PLANET_INITIAL_SPIN
+	_planet_cloud_spin = PLANET_INITIAL_CLOUD_SPIN
+	_planet_surface.rotation.y = _planet_spin
+	_planet_clouds.rotation.y = _planet_cloud_spin
+	_planet_surface_mat.set_shader_parameter("cloud_rel_angle", _planet_cloud_spin - _planet_spin)
+
+
+func _update_planet(dt: float) -> void:
+	if _planet_rig == null or _planet_surface == null or _planet_clouds == null:
+		return
+	_planet_spin = fposmod(_planet_spin + dt * PLANET_SPIN_SPEED, TAU)
+	_planet_cloud_spin = fposmod(_planet_cloud_spin + dt * PLANET_CLOUD_SPIN_SPEED, TAU)
+	_planet_surface.rotation.y = _planet_spin
+	_planet_clouds.rotation.y = _planet_cloud_spin
+	if _planet_surface_mat != null:
+		_planet_surface_mat.set_shader_parameter("cloud_rel_angle", _planet_cloud_spin - _planet_spin)
 
 
 func _build_cloud_sea() -> void:
@@ -327,25 +503,19 @@ func _build_cloud_sea() -> void:
 func _build_arena_floor() -> void:
 	# 主圆台：顶面 y=0
 	_cyl(902.0, 916.0, 64.0, Vector3(0.0, -32.0, 0.0), _mat_dark, Vector3.ZERO, 96)
-	# 台面铺装（温润的蓝灰石板，顶面 y=0）
-	var top_mat := _std_mat(Color(0.22, 0.25, 0.275), 0.32, 0.50)
-	_cyl(900.0, 900.0, 2.0, Vector3(0.0, -1.0, 0.0), top_mat, Vector3.ZERO, 96)
-	# 金色台缘 + 源能蓝环
+	# ★ 2026-12-25 主人红圈纠偏：只改圆台顶面平台（白线外那圈广场）；禁区底面/内场/外场保持原样
+	#   原蓝灰微金属 top_mat（metallic .32 / roughness .50）随视角散光 → 统一中性灰哑光
+	#　顶面 y=+0.10、半径 903：盖过主圆台顶面（r=902,y=0），避免两片共面 z-fighting 造成随视角闪烁/深蓝斑
+	var floor_top := _cyl(903.0, 903.0, 2.0, Vector3(0.0, -0.90, 0.0), _mat_floor_gray, Vector3.ZERO, 96)
+	floor_top.name = "ArenaFloorGrayTop"
+	# 台缘金环保留为外饰边界；原铺在圆台顶面的内圈金环/源能蓝环/六条金脉撤掉，保持台面统一灰
 	_torus(896.0, 5.0, Vector3(0.0, 1.2, 0.0), _mat_gold, Vector3.ZERO, null, 128, 10)
-	_torus(864.0, 2.4, Vector3(0.0, 1.0, 0.0), _glow_mat(Color(0.42, 0.82, 1.0), 1.35), Vector3.ZERO, null, 128, 8)
-	_torus(792.0, 2.8, Vector3(0.0, 1.1, 0.0), _mat_gold, Vector3.ZERO, null, 128, 8)
 	# 台底倒锥承托 + 浮空源能环（俯视/高机位可见）
 	_cyl(902.0, 760.0, 60.0, Vector3(0.0, -94.0, 0.0), _mat_metal, Vector3.ZERO, 64)
 	_cyl(760.0, 520.0, 86.0, Vector3(0.0, -166.0, 0.0), _mat_dark, Vector3.ZERO, 64)
 	_cyl(520.0, 180.0, 90.0, Vector3(0.0, -252.0, 0.0), _mat_metal, Vector3.ZERO, 48)
 	_torus(852.0, 5.5, Vector3(0.0, -64.0, 0.0), _glow_mat(Color(0.45, 0.86, 1.0), 1.7), Vector3.ZERO, null, 96, 8)
 	_torus(630.0, 4.5, Vector3(0.0, -122.0, 0.0), _glow_mat(Color(1.0, 0.72, 0.34), 1.5), Vector3.ZERO, null, 96, 8)
-
-	# 六条金脉：从内场外缘伸向台缘（只装饰台面，不进场内）
-	for i in 6:
-		var a := TAU * i / 6.0 + PI / 6.0
-		var mid := Vector3(cos(a), 0.0, sin(a)) * 760.0
-		_box(Vector3(150.0, 1.6, 5.0), Vector3(mid.x, 1.3, mid.z), _mat_gold, Vector3(0.0, -rad_to_deg(a), 0.0))
 
 	# 台面说明：这一圆台就是「环恒源台」，外围台阶/碑/门构成外饰。
 
@@ -806,6 +976,8 @@ func _spawn_ranger(index: int) -> void:
 
 
 func _update_player(dt: float) -> void:
+	if runtime_mode == RuntimeMode.MATCH:
+		return
 	if _ranger == null or not is_instance_valid(_ranger):
 		return
 	var move := Vector2.ZERO
@@ -841,6 +1013,69 @@ func _switch_ranger(index: int) -> void:
 
 
 # ════════════════════════════════════════════════════════════════
+# 比赛运行时对接（默认观览；正式引用时调用 bind_match_runtime）
+# ════════════════════════════════════════════════════════════════
+## 切为比赛视觉层：停用预览角色/镜头/HUD/输入，规则完全交给 2D field_zone（不复制、不覆盖判定）。
+## 可在 add_child 之前或之后调用；传入正式 battle_manager.field_zone 实例作为只读规则源。
+func bind_match_runtime(field_zone_ref: Node = null) -> void:
+	runtime_mode = RuntimeMode.MATCH
+	_rules_ref = field_zone_ref
+	_dragging = false
+	set_process_unhandled_input(false)
+	_dispose_preview_only()
+	if is_inside_tree():
+		print("[Venue] 比赛视觉层模式已绑定（规则源：%s）" % ("外部 field_zone" if _rules_ref != null else "内部只读查询"))
+
+
+func is_match_runtime() -> bool:
+	return runtime_mode == RuntimeMode.MATCH
+
+
+## 读当前 2D 坐标所属区（权威=field_zone.gd::get_zone_at；只读，不判罚）
+func query_zone_2d(pos2d: Vector2) -> int:
+	var rule_source := _rule_source()
+	if rule_source == null or not rule_source.has_method("get_zone_at"):
+		return int(Zone.ZoneType.BLUE_BOUNDARY)
+	return int(rule_source.get_zone_at(pos2d))
+
+
+func query_playable_2d(pos2d: Vector2) -> bool:
+	var rule_source := _rule_source()
+	if rule_source == null or not rule_source.has_method("is_in_playable_area"):
+		return false
+	return bool(rule_source.is_in_playable_area(pos2d))
+
+
+func _rule_source() -> Node:
+	if _rules_ref != null and is_instance_valid(_rules_ref):
+		return _rules_ref
+	if _rules_probe == null or not is_instance_valid(_rules_probe):
+		# 仅用于只读查询 get_zone_at/is_in_playable_area（纯函数，不挂树、不生成视觉）
+		_rules_probe = Zone.new()
+	return _rules_probe
+
+
+func _dispose_preview_only() -> void:
+	if _ranger != null and is_instance_valid(_ranger):
+		_ranger.queue_free()
+	_ranger = null
+	if _char_light != null and is_instance_valid(_char_light):
+		_char_light.queue_free()
+	_char_light = null
+	if _camera != null and is_instance_valid(_camera):
+		_camera.current = false
+		_camera.queue_free()
+	_camera = null
+	if _hud_layer != null and is_instance_valid(_hud_layer):
+		_hud_layer.queue_free()
+	_hud_layer = null
+	_hud = null
+	_help_panel = null
+	_char_label = null
+	_pos_label = null
+
+
+# ════════════════════════════════════════════════════════════════
 # 相机
 # ════════════════════════════════════════════════════════════════
 func _build_camera() -> void:
@@ -864,7 +1099,7 @@ func _build_camera() -> void:
 
 
 func _update_camera(dt: float) -> void:
-	if _camera == null:
+	if runtime_mode == RuntimeMode.MATCH or _camera == null:
 		return
 	var target := _ranger_pos + Vector3(0.0, 62.0, 0.0)
 	var cp := cos(_cam_pitch)
@@ -883,6 +1118,7 @@ func _build_hud() -> void:
 	layer.name = "VenueHUD"
 	layer.layer = 20
 	add_child(layer)
+	_hud_layer = layer
 	_hud = Control.new()
 	_hud.name = "HudRoot"
 	_hud.theme = UiTheme.shared()
@@ -958,13 +1194,31 @@ func _build_hud() -> void:
 
 
 func _update_hud() -> void:
+	if runtime_mode == RuntimeMode.MATCH or _hud == null:
+		return
 	if _char_label != null:
 		_char_label.text = "当前角色：%s  (%d/%d)" % [RANGER_NAMES[_ranger_index], _ranger_index + 1, RANGER_NAMES.size()]
 	if _pos_label != null:
-		_pos_label.text = "场地坐标 (2D 等价)：x=%.0f  y=%.0f    ·    恒源纪元 v5 / 星火赛" % [_ranger_pos.x, _ranger_pos.z]
+		var zone_idx: int = query_zone_2d(Vector2(_ranger_pos.x, _ranger_pos.z))
+		_pos_label.text = "场地坐标 (2D 等价)：x=%.0f  y=%.0f    ·    分区：%s（观览只读）    ·    恒源纪元 v5 / 星火赛" % [
+			_ranger_pos.x, _ranger_pos.z, _zone_display_name(zone_idx)]
+
+
+func _zone_display_name(zone_idx: int) -> String:
+	match zone_idx:
+		Zone.ZoneType.INNER_FIELD:
+			return "内场"
+		Zone.ZoneType.OUTER_LEFT:
+			return "左外场"
+		Zone.ZoneType.OUTER_RIGHT:
+			return "右外场"
+		_:
+			return "蓝色禁区"
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if runtime_mode == RuntimeMode.MATCH:
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:

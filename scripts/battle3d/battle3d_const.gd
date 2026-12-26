@@ -29,6 +29,9 @@ const CAM_UNITY_PITCH_DEG: float = 58.0
 
 ## ==================== 球场规格 ====================
 const FIELD_GLB_PATH := "res://scenes/blender/battle_field_3d_yup.glb"
+## 恒源星火场接入开关（2026-12-24 建；默认 false = 沿用现有正式 3D 场地）：
+## 主人验收后改 true，正式桥即加载 arena_venue.tscn 作为赛场视觉层（2D 规则权威不变）。
+const USE_VENUE_ARENA := false
 ## 根偏移（battle_field_3d_test.tscn 根节点实测值，白线对齐用）
 const FIELD_ROOT_OFFSET := Vector3(-1.8370361, 1.042633, 0.35451508)
 ## 白线判定权威值（= scripts/battle/field_zone.gd，仅作 3D 侧画框/双轨参考）

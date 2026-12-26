@@ -39,6 +39,9 @@ var _placeholders_hidden: bool = false
 var _last_field_visible: bool = false
 var _hud_label: Label = null
 var _fps_timer: float = 0.0  # P5 性能验收：开赛后每 10 秒打印帧率
+## 恒源星火场（独立场景）接入开关：默认关闭；置 true 时 _spawn_field_model 改加载场地场景并交规则权威
+var use_venue_arena: bool = CFG.USE_VENUE_ARENA
+var _venue_model: Node3D = null
 
 ## P3：白线双轨实时校验（每帧 6 球员比对 2D field_zone vs 3D FieldRules3D）
 const PARITY_CHECK := true
@@ -246,6 +249,9 @@ func _build_world() -> void:
 	_display_rect.texture = _vp.get_texture()
 
 func _spawn_field_model() -> void:
+	if use_venue_arena:
+		_spawn_venue_field_model()
+		return
 	var scene: PackedScene = load(CFG.FIELD_GLB_PATH)
 	if scene == null:
 		push_error("[Bridge3D] 球场 GLB 加载失败")
@@ -257,6 +263,30 @@ func _spawn_field_model() -> void:
 		(field as Node3D).scale = Vector3.ONE
 	_world.add_child(field)
 	_apply_field_materials(field)
+
+
+## 恒源星火场模式（默认关；验收后由 CFG.USE_VENUE_ARENA=true 启用）
+## 场地场景以 1:1 世界坐标放在桥的 _world 原点，预览角色/镜头/HUD 由 bind_match_runtime 停用；
+## 规则与判罚仍完全由 2D field_zone（_field_zone）负责；桥自己的相机/球员代理/双轨校验照旧。
+func _spawn_venue_field_model() -> void:
+	var scene: PackedScene = load("res://scenes/venue/arena_venue.tscn")
+	if scene == null:
+		push_error("[Bridge3D] 恒源星火场场景加载失败")
+		return
+	var venue: Node3D = scene.instantiate()
+	venue.name = "BattleVenueModel"
+	if venue.has_method("bind_match_runtime"):
+		venue.bind_match_runtime(_field_zone)
+	_world.add_child(venue)
+	_venue_model = venue
+	# 场地自带 WorldEnvironment/天空与主辅光；移除桥的占位环境与 SunLight，避免同 World3D 双环境。
+	for c in _world.get_children():
+		if c == venue:
+			continue
+		if c is WorldEnvironment or (c is DirectionalLight3D and c.name == "SunLight"):
+			_world.remove_child(c)
+			c.queue_free()
+	print("[Bridge3D] 🏟 恒源星火场视觉层已加载（开关 use_venue_arena=true；2D 规则权威不变）")
 
 func _spawn_player_proxies() -> void:
 	var all: Array = battle_mgr.team_a_players + battle_mgr.team_b_players
